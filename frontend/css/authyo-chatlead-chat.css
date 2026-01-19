@@ -1,0 +1,328 @@
+/* Main Widget Container */
+#authyo-chatlead-widget {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    z-index: 9999;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+/* Launcher Button */
+.authyo-chatlead-launcher {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: 60px;
+    height: 60px;
+    background-color: #0073aa;
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 24px;
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.authyo-chatlead-launcher:hover {
+    transform: scale(1.1);
+    box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
+}
+
+.authyo-chatlead-launcher:focus {
+    outline: 2px solid #005177;
+    outline-offset: 2px;
+}
+
+/* Chat Window */
+.authyo-chatlead-window {
+    position: absolute;
+    bottom: 70px;
+    right: 0;
+    width: 350px;
+    height: 500px;
+    background: white;
+    border-radius: 10px;
+    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    display: none;
+}
+
+.authyo-chatlead-window.authyo-chatlead-open {
+    display: flex;
+    animation: authyo-chatlead-slide-up 0.3s ease-out;
+}
+
+@keyframes authyo-chatlead-slide-up {
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Header */
+.authyo-chatlead-header {
+    background-color: #0073aa;
+    color: white;
+    padding: 15px;
+    font-weight: bold;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.authyo-chatlead-close-btn {
+    cursor: pointer;
+    font-size: 18px;
+    width: 24px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: background-color 0.2s;
+}
+
+.authyo-chatlead-close-btn:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+}
+
+.authyo-chatlead-close-btn:focus {
+    outline: 2px solid white;
+    outline-offset: 2px;
+}
+
+/* Messages Area */
+.authyo-chatlead-messages {
+    flex: 1;
+    padding: 15px;
+    overflow-y: auto;
+    background-color: #f9f9f9;
+    scroll-behavior: smooth;
+}
+
+.authyo-chatlead-message {
+    margin-bottom: 10px;
+    max-width: 80%;
+    padding: 10px;
+    border-radius: 8px;
+    font-size: 14px;
+    line-height: 1.4;
+    animation: authyo-chatlead-fade-in 0.3s ease-out;
+}
+
+@keyframes authyo-chatlead-fade-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.authyo-chatlead-message.bot {
+    background-color: #e0e0e0;
+    align-self: flex-start;
+    border-bottom-left-radius: 0;
+}
+
+.authyo-chatlead-message.user {
+    background-color: #0073aa;
+    color: white;
+    align-self: flex-end;
+    margin-left: auto;
+    border-bottom-right-radius: 0;
+}
+
+/* Verification Badge */
+.authyo-chatlead-verified-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #0a8a0a;
+    font-weight: bold;
+    font-size: 13px;
+}
+
+.authyo-chatlead-verified-badge::before {
+    content: '';
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    background-color: #0a8a0a;
+    border-radius: 50%;
+    position: relative;
+}
+
+/* Input Area */
+.authyo-chatlead-input-area {
+    padding: 10px;
+    border-top: 1px solid #eee;
+    display: flex;
+    gap: 10px;
+    background-color: white;
+}
+
+.authyo-chatlead-input-area input,
+.authyo-chatlead-input-area select,
+.authyo-chatlead-input-area textarea {
+    flex: 1;
+    padding: 8px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    outline: none;
+    font-family: inherit;
+    font-size: 14px;
+    width: 1%;
+}
+
+.authyo-chatlead-input-area input:focus,
+.authyo-chatlead-input-area select:focus,
+.authyo-chatlead-input-area textarea:focus {
+    border-color: #0073aa;
+    box-shadow: 0 0 0 2px rgba(0, 115, 170, 0.1);
+}
+
+.authyo-chatlead-input-area textarea {
+    resize: vertical;
+    min-height: 40px;
+}
+
+.authyo-chatlead-input-area button {
+    background-color: #0073aa;
+    color: white;
+    border: none;
+    padding: 8px 15px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 500;
+    transition: background-color 0.2s;
+    white-space: nowrap;
+}
+
+.authyo-chatlead-input-area button:hover {
+    background-color: #005177;
+}
+
+.authyo-chatlead-input-area button:focus {
+    outline: 2px solid #0073aa;
+    outline-offset: 2px;
+}
+
+.authyo-chatlead-input-area button:disabled {
+    background-color: #ccc;
+    cursor: not-allowed;
+}
+
+/* Loading Spinner */
+.authyo-chatlead-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-top-color: white;
+    border-radius: 50%;
+    animation: authyo-chatlead-spin 0.6s linear infinite;
+}
+
+@keyframes authyo-chatlead-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Error Message */
+.authyo-chatlead-error {
+    color: #d63638;
+    font-size: 12px;
+    margin-top: 5px;
+    text-align: center;
+    padding: 5px;
+    background-color: #fef7f7;
+    border-radius: 4px;
+    border: 1px solid #f0c0c0;
+}
+
+/* Retry Button */
+.authyo-chatlead-retry-btn {
+    background-color: #0073aa;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-weight: 500;
+    transition: background-color 0.2s;
+}
+
+.authyo-chatlead-retry-btn:hover {
+    background-color: #005177;
+}
+
+.authyo-chatlead-retry-btn:focus {
+    outline: 2px solid #0073aa;
+    outline-offset: 2px;
+}
+
+/* Mobile Responsive */
+@media (max-width: 480px) {
+    #authyo-chatlead-widget {
+        bottom: 10px;
+        right: 10px;
+    }
+
+    .authyo-chatlead-window {
+        width: calc(100vw - 20px);
+        height: calc(100vh - 100px);
+        max-width: 350px;
+        max-height: 500px;
+        bottom: 60px;
+    }
+
+    .authyo-chatlead-launcher {
+        width: 50px;
+        height: 50px;
+        font-size: 20px;
+    }
+}
+
+/* Accessibility - High Contrast Mode */
+@media (prefers-contrast: high) {
+    .authyo-chatlead-launcher {
+        border: 2px solid white;
+    }
+
+    .authyo-chatlead-message.bot {
+        border: 1px solid #999;
+    }
+
+    .authyo-chatlead-message.user {
+        border: 1px solid #0073aa;
+    }
+}
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+
+    .authyo-chatlead-window.authyo-chatlead-open,
+    .authyo-chatlead-message,
+    .authyo-chatlead-launcher {
+        animation: none;
+    }
+
+    .authyo-chatlead-spinner {
+        animation-duration: 1.2s;
+    }
+}
