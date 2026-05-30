@@ -3,7 +3,7 @@
 /**
  * The admin-specific functionality of the plugin.
  *
- * @since      1.0.0
+ * @since      1.0.1
  * @package    Authyo_ChatLead
  * @subpackage Authyo_ChatLead/admin
  */
@@ -237,6 +237,11 @@ class Authyo_ChatLead_Admin
                             <?php if (get_option('authyo_chatlead_client_secret')): ?>
                                 <p class="description"><?php esc_html_e('Secret is set.', 'authyo-chatlead'); ?></p>
                             <?php endif; ?>
+                            <div class="authyo-help-text" style="margin-top: 10px;">
+                                <span class="dashicons dashicons-info"></span>
+                                <?php esc_html_e('Get these credentials from your Authyo dashboard at', 'authyo-chatlead'); ?>
+                                <a href="https://app.authyo.io/account/welcome?utm_source=plugin-authyo-chatlead" target="_blank" rel="noopener"><?php esc_html_e('authyo.io', 'authyo-chatlead'); ?></a>
+                            </div>
                         </td>
                     </tr>
                 </table>

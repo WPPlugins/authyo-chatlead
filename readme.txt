@@ -2,8 +2,8 @@
 Contributors: konceptwise
 Tags: lead capture, otp verification, chatbot, contact form, lead management
 Requires at least: 5.0
-Tested up to: 6.9
-Stable tag: 1.0.0
+Tested up to: 7.0
+Stable tag: 1.0.1
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -13,6 +13,14 @@ Capture and verify leads with Authyo OTP APIs. Interactive chatbot with email an
 == Description ==
 
 Authyo ChatLead – Chatbot Lead Capture is a powerful lead capture plugin that combines an interactive chatbot interface with secure OTP (One-Time Password) verification for both email and phone numbers. Perfect for businesses that want to collect verified contact information from their website visitors.
+
+**Video Tutorial – How to Use Authyo ChatLead Plugin**
+
+https://www.youtube.com/watch?v=m52uu9W3eS8
+
+This plugin helps reduce spam and ensures that only verified users can submit your forms.
+
+Note: OTP verification requires valid Authyo API credentials and sufficient wallet balance.
 
 = Key Features =
 
@@ -71,8 +79,6 @@ Visit [authyo.io](https://authyo.io) to sign up for an account and obtain your A
 
 Yes! Go to **Authyo ChatLead → Form Builder** to add, remove, reorder, and configure fields. You can enable/disable fields, change labels and placeholders, and set required status.
 
-
-
 = Can I use the chatbot on multiple pages? =
 
 Yes! You can either:
@@ -92,6 +98,10 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 * Scheduled events
 
 == Changelog ==
+
+= 1.0.1 =
+* Added credential help links in admin settings
+* Version bumped to 1.0.1
 
 = 1.0.0 =
 * Initial release

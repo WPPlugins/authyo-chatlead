@@ -23,3 +23,29 @@
     display: block;
     margin-top: 5px;
 }
+
+.authyo-help-text {
+    background-color: #f0f6fb;
+    border-left: 4px solid #72aee6;
+    padding: 12px;
+    margin-top: 15px;
+    display: flex;
+    align-items: center;
+    font-size: 13px;
+    color: #3c434a;
+}
+
+.authyo-help-text .dashicons {
+    margin-right: 8px;
+    color: #72aee6;
+}
+
+.authyo-help-text a {
+    margin-left: 4px;
+    text-decoration: none;
+    font-weight: 500;
+}
+
+.authyo-help-text a:hover {
+    text-decoration: underline;
+}
