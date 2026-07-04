@@ -32,20 +32,26 @@ class Authyo_ChatLead_Country_Loader
         $body = wp_remote_retrieve_body($response);
         $data = json_decode($body, true);
 
-        if (empty($data)) {
+        if (json_last_error() !== JSON_ERROR_NONE || empty($data)) {
             return false;
         }
 
         $upload_dir = wp_upload_dir();
         $authyo_chatlead_upload_dir = $upload_dir['basedir'] . '/authyo-chatlead';
 
-        if (!file_exists($authyo_chatlead_upload_dir)) {
-            wp_mkdir_p($authyo_chatlead_upload_dir);
+        if (!file_exists($authyo_chatlead_upload_dir) && !wp_mkdir_p($authyo_chatlead_upload_dir)) {
+            return false;
         }
 
         $file_path = $authyo_chatlead_upload_dir . '/countries.json';
 
-        if (file_put_contents($file_path, $body) === false) {
+        global $wp_filesystem;
+        if (empty($wp_filesystem)) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+            WP_Filesystem();
+        }
+
+        if (!$wp_filesystem->put_contents($file_path, $body, FS_CHMOD_FILE)) {
             return false;
         }
 

@@ -66,10 +66,51 @@ class Authyo_ChatLead_Rest_Controller
     }
 
     /**
+     * Rate limit check per IP.
+     * Returns true if allowed, WP_Error if rate limited.
+     */
+    private function check_rate_limit($action, $max_attempts = 5, $window_minutes = 10)
+    {
+        $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+        $key = 'authyo_rl_' . $action . '_' . md5($ip);
+        $count = (int) get_transient($key);
+        if ($count >= $max_attempts) {
+            return new WP_Error('rate_limited', __('Too many requests. Please try again later.', 'authyo-chatlead'), array('status' => 429));
+        }
+        set_transient($key, $count + 1, $window_minutes * MINUTE_IN_SECONDS);
+        return true;
+    }
+
+    /**
+     * Store a verification token after successful OTP verify.
+     */
+    private function store_verification_token($type, $identifier)
+    {
+        $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+        $token_key = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        set_transient($token_key, 1, 10 * MINUTE_IN_SECONDS);
+    }
+
+    /**
+     * Check if a verification token exists.
+     */
+    private function is_verified($type, $identifier)
+    {
+        $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
+        $token_key = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        return (bool) get_transient($token_key);
+    }
+
+    /**
      * Send Email OTP.
      */
     public function send_email_otp($request)
     {
+        $rate_check = $this->check_rate_limit('send_otp');
+        if (is_wp_error($rate_check)) {
+            return $rate_check;
+        }
+
         $email = sanitize_email($request->get_param('email'));
         if (!is_email($email)) {
             return new WP_Error('invalid_email', __('Invalid Email', 'authyo-chatlead'), array('status' => 400));
@@ -122,6 +163,9 @@ class Authyo_ChatLead_Rest_Controller
             return rest_ensure_response(array('success' => false, 'message' => $msg));
         }
 
+        // Store server-side verification token
+        $this->store_verification_token('email', $email);
+
         return rest_ensure_response(array('success' => true, 'message' => __('Email Verified', 'authyo-chatlead')));
     }
 
@@ -130,6 +174,11 @@ class Authyo_ChatLead_Rest_Controller
      */
     public function send_phone_otp($request)
     {
+        $rate_check = $this->check_rate_limit('send_otp');
+        if (is_wp_error($rate_check)) {
+            return $rate_check;
+        }
+
         $phone = sanitize_text_field($request->get_param('phone'));
         $country_code = sanitize_text_field($request->get_param('country_code'));
 
@@ -201,6 +250,9 @@ class Authyo_ChatLead_Rest_Controller
             return rest_ensure_response(array('success' => false, 'message' => $msg));
         }
 
+        // Store server-side verification token
+        $this->store_verification_token('phone', $full_phone);
+
         return rest_ensure_response(array('success' => true, 'message' => __('Phone Verified', 'authyo-chatlead')));
     }
 
@@ -226,9 +278,42 @@ class Authyo_ChatLead_Rest_Controller
         $country_code = sanitize_text_field($request->get_param('country_code'));
         $meta = $request->get_param('meta'); // JSON or array
 
+        // Sanitize meta recursively
+        if (is_array($meta)) {
+            array_walk_recursive($meta, function (&$v) {
+                $v = sanitize_text_field($v);
+            });
+        } elseif (!empty($meta)) {
+            $meta = sanitize_text_field($meta);
+        }
+
         // Strict validation: ensure at least one piece of contact info is present
         if (empty($name) && empty($email) && empty($phone)) {
             return new WP_Error('missing_data', __('At least Name, Email, or Phone is required to submit a lead.', 'authyo-chatlead'), array('status' => 400));
+        }
+
+        // Check API credentials — if not configured, skip OTP verification
+        $app_id = get_option('authyo_chatlead_app_id', '');
+        $client_id = get_option('authyo_chatlead_client_id', '');
+        $client_secret = get_option('authyo_chatlead_client_secret', '');
+        $api_configured = !empty($app_id) && !empty($client_id) && !empty($client_secret);
+
+        // Server-side verification: check tokens if API is configured
+        $email_verified = 0;
+        $phone_verified = 0;
+
+        if ($api_configured) {
+            if (!empty($email)) {
+                $email_verified = $this->is_verified('email', $email) ? 1 : 0;
+            }
+            if (!empty($phone)) {
+                $full_phone = !empty($country_code) ? $country_code . $phone : $phone;
+                $phone_verified = $this->is_verified('phone', $full_phone) ? 1 : 0;
+            }
+        } else {
+            // No API = no OTP = mark as unverified but allow submission
+            $email_verified = 0;
+            $phone_verified = 0;
         }
 
         $table_name = $wpdb->prefix . 'authyo_chatlead_leads';
@@ -236,13 +321,13 @@ class Authyo_ChatLead_Rest_Controller
         $data = array(
             'name' => $name,
             'email' => $email,
-            'email_verified' => 1, // Assumption: only reached if verified
+            'email_verified' => $email_verified,
             'country_name' => $country_name,
             'country_code' => $country_code,
             'phone' => $phone,
-            'phone_verified' => !empty($phone) ? 1 : 0,
+            'phone_verified' => $phone_verified,
             'message' => $message,
-            'meta_json' => is_array($meta) ? json_encode($meta) : $meta,
+            'meta_json' => is_array($meta) ? wp_json_encode($meta) : $meta,
             'created_at' => current_time('mysql')
         );
 

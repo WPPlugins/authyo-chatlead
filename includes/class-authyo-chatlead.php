@@ -163,11 +163,14 @@ class Authyo_ChatLead
     {
         $plugin_public = new Authyo_ChatLead_Public($this->get_plugin_name(), $this->get_version());
 
-        $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_styles');
-        $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_scripts');
+        // Only enqueue frontend assets when widget is globally enabled
+        // Shortcode pages handle their own enqueue via render_shortcode()
+        if (get_option('authyo_chatlead_enable_widget', false)) {
+            $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_styles');
+            $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_scripts');
+        }
 
-        // Register shortcodes (technically add_shortcode is a global function, but we can wrap it in init or call directly)
-        // Usually hooks: init -> register_shortcodes.
+        // Register shortcodes
         $this->loader->add_action('init', $plugin_public, 'register_shortcodes');
 
         // Initialize widget if enabled

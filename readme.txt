@@ -3,7 +3,7 @@ Contributors: konceptwise
 Tags: lead capture, otp verification, chatbot, contact form, lead management
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -99,6 +99,9 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 
 == Changelog ==
 
+= 1.0.2 =
+* Performance improvement
+
 = 1.0.1 =
 * Added credential help links in admin settings
 * Version bumped to 1.0.1
@@ -117,6 +120,9 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 * Complete uninstall cleanup
 
 == Upgrade Notice ==
+
+= 1.0.2 =
+Performance improvement and security hardening. Recommended update for all users.
 
 = 1.0.0 =
 Initial release of Authyo ChatLead – Chatbot Lead Capture.

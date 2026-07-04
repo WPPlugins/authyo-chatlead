@@ -1,6 +1,9 @@
 jQuery(document).ready(function ($) {
     'use strict';
 
+    // Escape HTML to prevent XSS from API responses
+    function escHtml(s) { return $('<div>').text(String(s)).html(); }
+
     $('#authyo_chatlead_test_btn').on('click', function () {
         var email = $('#authyo_chatlead_test_email').val();
         var $btn = $(this);
@@ -33,7 +36,7 @@ jQuery(document).ready(function ($) {
 
                 // Check for API-level success within the response
                 if (response.success && response.data && response.data.success) {
-                    var debugInfo = JSON.stringify(response.data, null, 2);
+                    var debugInfo = escHtml(JSON.stringify(response.data, null, 2));
                     $res.css('color', 'green').html(authyoChatLeadTestParams.i18n.otp_sent_success + '<br><pre style="background:#f0f0f0; padding:10px; margin-top:5px; font-size:11px;">' + debugInfo + '</pre>');
 
                     // Robust maskId extraction
@@ -57,8 +60,8 @@ jQuery(document).ready(function ($) {
                     $('#authyo_chatlead_test_verify_area').show();
                 } else {
                     // Handle API failure or AJAX wrapper error
-                    var errorMsg = response.data.message || response.data || 'Unknown error';
-                    var errorDebug = response.data ? JSON.stringify(response.data, null, 2) : '';
+                    var errorMsg = escHtml(response.data.message || response.data || 'Unknown error');
+                    var errorDebug = response.data ? escHtml(JSON.stringify(response.data, null, 2)) : '';
                     $res.css('color', 'red').html('Error: ' + errorMsg + (errorDebug ? '<br><pre style="background:#ffecec; padding:10px; margin-top:5px; font-size:11px; border:1px solid red;">' + errorDebug + '</pre>' : ''));
                 }
             },
@@ -104,21 +107,21 @@ jQuery(document).ready(function ($) {
                 $btn.prop('disabled', false).text(authyoChatLeadTestParams.i18n.verify_otp);
 
                 if (response.success && response.data && response.data.success) {
-                    var debugInfo = JSON.stringify(response.data, null, 2);
+                    var debugInfo = escHtml(JSON.stringify(response.data, null, 2));
                     $res.css('color', 'green').html(authyoChatLeadTestParams.i18n.verified_success + '<br><pre style="background:#f0f0f0; padding:10px; margin-top:5px; font-size:11px;">' + debugInfo + '</pre>');
                 } else {
                     var errorData = response.data;
                     var debugHtml = '';
 
                     if (typeof errorData === 'object' && errorData.api_response) {
-                        var apiJson = JSON.stringify(errorData.api_response, null, 2);
+                        var apiJson = escHtml(JSON.stringify(errorData.api_response, null, 2));
                         debugHtml = '<br><strong>API Details:</strong><pre style="background:#ffecec; padding:10px; margin-top:5px; font-size:11px; border:1px solid red;">' + apiJson + '</pre>';
                         errorData = errorData.message || 'API Error';
                     } else if (typeof errorData === 'object') {
                         errorData = JSON.stringify(errorData);
                     }
 
-                    $res.css('color', 'red').html(authyoChatLeadTestParams.i18n.verification_failed + ' ' + errorData + debugHtml);
+                    $res.css('color', 'red').html(authyoChatLeadTestParams.i18n.verification_failed + ' ' + escHtml(errorData) + debugHtml);
                 }
             },
             error: function (xhr) {

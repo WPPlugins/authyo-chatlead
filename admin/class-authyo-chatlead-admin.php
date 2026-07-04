@@ -1,5 +1,9 @@
 <?php
 
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 /**
  * The admin-specific functionality of the plugin.
  *
@@ -95,6 +99,30 @@ class Authyo_ChatLead_Admin
         // Widget settings
         register_setting($this->plugin_name, 'authyo_chatlead_enable_widget', array('sanitize_callback' => 'rest_sanitize_boolean'));
         register_setting($this->plugin_name, 'authyo_chatlead_widget_title', array('sanitize_callback' => 'sanitize_text_field'));
+
+        // Robot greeting settings
+        register_setting($this->plugin_name, 'authyo_chatlead_enable_greeting', array('sanitize_callback' => 'rest_sanitize_boolean'));
+        register_setting($this->plugin_name, 'authyo_chatlead_greeting_messages', array('sanitize_callback' => array($this, 'sanitize_greeting_messages')));
+    }
+
+    /**
+     * Sanitize greeting messages textarea.
+     */
+    public function sanitize_greeting_messages($input)
+    {
+        if (empty($input)) {
+            return '';
+        }
+        // Sanitize each line individually
+        $lines = explode("\n", $input);
+        $clean = array();
+        foreach ($lines as $line) {
+            $line = sanitize_text_field(trim($line));
+            if (!empty($line)) {
+                $clean[] = $line;
+            }
+        }
+        return implode("\n", $clean);
     }
 
     /**
@@ -214,100 +242,156 @@ class Authyo_ChatLead_Admin
     {
         ?>
         <div class="wrap">
-            <h2><?php echo esc_html('Authyo ChatLead – Chatbot Lead Capture Settings'); ?></h2>
+            <h2><?php echo esc_html('Authyo ChatLead Settings'); ?></h2>
             <form method="post" action="options.php">
                 <?php settings_fields($this->plugin_name); ?>
                 <?php do_settings_sections($this->plugin_name); ?>
-                <table class="form-table">
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('App ID', 'authyo-chatlead'); ?></th>
-                        <td><input type="text" name="authyo_chatlead_app_id" value="<?php echo esc_attr(get_option('authyo_chatlead_app_id')); ?>"
-                                class="regular-text" /></td>
-                    </tr>
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('Client ID', 'authyo-chatlead'); ?></th>
-                        <td><input type="text" name="authyo_chatlead_client_id" value="<?php echo esc_attr(get_option('authyo_chatlead_client_id')); ?>"
-                                class="regular-text" /></td>
-                    </tr>
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('Client Secret', 'authyo-chatlead'); ?></th>
-                        <td>
-                            <input type="password" name="authyo_chatlead_client_secret" value="" class="regular-text"
-                                placeholder="<?php esc_attr_e('Enter new secret to update', 'authyo-chatlead'); ?>" />
-                            <?php if (get_option('authyo_chatlead_client_secret')): ?>
-                                <p class="description"><?php esc_html_e('Secret is set.', 'authyo-chatlead'); ?></p>
-                            <?php endif; ?>
-                            <div class="authyo-help-text" style="margin-top: 10px;">
-                                <span class="dashicons dashicons-info"></span>
-                                <?php esc_html_e('Get these credentials from your Authyo dashboard at', 'authyo-chatlead'); ?>
-                                <a href="https://app.authyo.io/account/welcome?utm_source=plugin-authyo-chatlead" target="_blank" rel="noopener"><?php esc_html_e('authyo.io', 'authyo-chatlead'); ?></a>
-                            </div>
-                        </td>
-                    </tr>
-                </table>
+
+                <!-- API Credentials Section -->
+                <div class="settings-section api-section">
+                    <h3><?php echo esc_html('API Credentials'); ?></h3>
+                    <table class="form-table">
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('App ID', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <input type="text" name="authyo_chatlead_app_id" value="<?php echo esc_attr(get_option('authyo_chatlead_app_id')); ?>"
+                                        class="regular-text" placeholder="<?php esc_attr_e('Your App ID', 'authyo-chatlead'); ?>" />
+                            </td>
+                        </tr>
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Client ID', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <input type="text" name="authyo_chatlead_client_id" value="<?php echo esc_attr(get_option('authyo_chatlead_client_id')); ?>"
+                                        class="regular-text" placeholder="<?php esc_attr_e('Your Client ID', 'authyo-chatlead'); ?>" />
+                            </td>
+                        </tr>
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Client Secret', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <input type="password" name="authyo_chatlead_client_secret" value="" class="regular-text"
+                                    placeholder="<?php esc_attr_e('Enter new secret to update', 'authyo-chatlead'); ?>" />
+                                <?php if (get_option('authyo_chatlead_client_secret')): ?>
+                                    <p class="description">✓ <?php esc_html_e('Secret is set and encrypted.', 'authyo-chatlead'); ?></p>
+                                <?php endif; ?>
+                                <div class="authyo-help-text">
+                                    <span class="dashicons dashicons-info"></span>
+                                    <span>
+                                        <?php esc_html_e('Get these credentials from your', 'authyo-chatlead'); ?>
+                                        <a href="https://app.authyo.io/account/welcome?utm_source=plugin-authyo-chatlead" target="_blank" rel="noopener">
+                                            <?php esc_html_e('Authyo Dashboard', 'authyo-chatlead'); ?>
+                                        </a>
+                                    </span>
+                                </div>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+
+                <!-- Test Configuration Section -->
+                <div class="settings-section test-section">
+                    <h3><?php echo esc_html('Test Configuration'); ?></h3>
+                    <p class="description" style="margin-bottom: 15px;">
+                        <?php esc_html_e('Send a test OTP to verify your configuration and credentials.', 'authyo-chatlead'); ?><br>
+                        <strong style="color: #d63638;"><?php esc_html_e('💡 Save changes before testing if you modified credentials.', 'authyo-chatlead'); ?></strong>
+                    </p>
+                    <table class="form-table">
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Test Email', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <input type="email" id="authyo_chatlead_test_email" class="regular-text" value="<?php echo esc_attr(wp_get_current_user()->user_email); ?>" />
+                                <button type="button" id="authyo_chatlead_test_btn" class="button button-secondary" style="margin-top: 10px;"><?php esc_html_e('Send Test OTP', 'authyo-chatlead'); ?></button>
+
+                                <div id="authyo_chatlead_test_verify_area">
+                                    <p><strong><?php esc_html_e('Verify OTP:', 'authyo-chatlead'); ?></strong></p>
+                                    <input type="text" id="authyo_chatlead_test_otp" class="small-text" placeholder="123456" />
+                                    <br>
+                                    <label style="font-size:12px; color:#666; margin-top: 10px; margin-bottom: 5px;">Session ID (maskId):</label><br>
+                                    <input type="text" id="authyo_chatlead_test_mask_id" class="regular-text" readonly />
+                                    <br>
+                                    <button type="button" id="authyo_chatlead_test_verify_btn" class="button button-primary" style="margin-top: 10px;"><?php esc_html_e('Verify OTP', 'authyo-chatlead'); ?></button>
+                                    <span id="authyo_chatlead_verify_result"></span>
+                                </div>
+
+                                <span id="authyo_chatlead_test_result"></span>
+                                <p class="description" style="margin-top: 10px;"><?php esc_html_e('📋 Check browser console (F12) if you encounter errors.', 'authyo-chatlead'); ?></p>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+
+                <!-- Widget Settings Section -->
+                <div class="settings-section widget-section">
+                    <h3><?php echo esc_html('Widget Settings'); ?></h3>
+                    <table class="form-table">
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Enable Widget', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <label>
+                                    <input type="checkbox" name="authyo_chatlead_enable_widget" value="1"
+                                           <?php checked(get_option('authyo_chatlead_enable_widget'), 1); ?> />
+                                    <?php esc_html_e('Display chatbot widget on all pages', 'authyo-chatlead'); ?>
+                                </label>
+                                <p class="description">
+                                    <?php esc_html_e('The chatbot will appear in the bottom-right corner. Or use [authyo_chatlead] shortcode on specific pages.', 'authyo-chatlead'); ?>
+                                </p>
+                            </td>
+                        </tr>
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Widget Title', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <input type="text" name="authyo_chatlead_widget_title" value="<?php echo esc_attr(get_option('authyo_chatlead_widget_title', 'Chat With Us')); ?>" class="regular-text" placeholder="<?php esc_attr_e('Chat With Us', 'authyo-chatlead'); ?>" />
+                                <p class="description">
+                                    <?php esc_html_e('Displayed in the chatbot window header.', 'authyo-chatlead'); ?>
+                                </p>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+
+                <!-- Greeting Settings Section -->
+                <div class="settings-section greeting-section">
+                    <h3><?php echo esc_html('Robot Greeting'); ?></h3>
+                    <table class="form-table">
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Enable Greeting', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <label>
+                                    <input type="checkbox" name="authyo_chatlead_enable_greeting" value="1"
+                                           <?php checked(get_option('authyo_chatlead_enable_greeting', 1), 1); ?> />
+                                    <?php esc_html_e('Show greeting speech bubble', 'authyo-chatlead'); ?>
+                                </label>
+                                <p class="description">
+                                    <?php esc_html_e('Enable to show greeting messages. Disable to show only the robot.', 'authyo-chatlead'); ?>
+                                </p>
+                            </td>
+                        </tr>
+                        <tr valign="top">
+                            <th scope="row"><?php esc_html_e('Messages', 'authyo-chatlead'); ?></th>
+                            <td>
+                                <textarea name="authyo_chatlead_greeting_messages" rows="6" class="large-text" placeholder="<?php esc_attr_e("Hi! 👋\nHello! 😊\nHey there! 👋\nWelcome! 🎉\nNeed help? 💬", 'authyo-chatlead'); ?>"><?php echo esc_textarea(get_option('authyo_chatlead_greeting_messages', '')); ?></textarea>
+                                <p class="description">
+                                    <?php esc_html_e('One message per line. Leave empty for automatic time-based greetings (Good morning/afternoon/evening).', 'authyo-chatlead'); ?>
+                                </p>
+                                <p class="description">
+                                    ✨ <?php esc_html_e('Emoji friendly! Examples: Hi! 👋, Hello! 😊, Need help? 💬', 'authyo-chatlead'); ?>
+                                </p>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
                 <?php submit_button(); ?>
 
-                <hr>
-                <h3><?php esc_html_e('Test Configuration', 'authyo-chatlead'); ?></h3>
-                <p class="description"><?php esc_html_e('Send a test OTP to verify your configuration and credentials.', 'authyo-chatlead'); ?>
-                <br><strong><?php esc_html_e('Note: If you changed credentials, please "Save Changes" before testing.', 'authyo-chatlead'); ?></strong></p>
-                <table class="form-table">
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('Test Email', 'authyo-chatlead'); ?></th>
-                        <td>
-                            <input type="email" id="authyo_chatlead_test_email" class="regular-text" value="<?php echo esc_attr(wp_get_current_user()->user_email); ?>" />
-                            <button type="button" id="authyo_chatlead_test_btn" class="button button-secondary"><?php esc_html_e('Send Test OTP', 'authyo-chatlead'); ?></button>
-                            
-                            <div id="authyo_chatlead_test_verify_area">
-                                <p><strong><?php esc_html_e('Verify OTP:', 'authyo-chatlead'); ?></strong></p>
-                                <input type="text" id="authyo_chatlead_test_otp" class="small-text" placeholder="123456" />
-                                <br>
-                                <label style="font-size:10px; color:#666;">Session ID (maskId):</label><br>
-                                <input type="text" id="authyo_chatlead_test_mask_id" class="regular-text" readonly />
-                                <br><br>
-                                <button type="button" id="authyo_chatlead_test_verify_btn" class="button button-primary"><?php esc_html_e('Verify OTP', 'authyo-chatlead'); ?></button>
-                                <span id="authyo_chatlead_verify_result"></span>
-                            </div>
-
-                            <span id="authyo_chatlead_test_result"></span>
-                            <p class="description"><?php esc_html_e('Check your browser console if you encounter errors.', 'authyo-chatlead'); ?></p>
-                        </td>
-                    </tr>
-                </table>
-
-                <hr>
-                <h3><?php esc_html_e('Widget Settings', 'authyo-chatlead'); ?></h3>
-                <table class="form-table">
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('Enable Chatbot Widget', 'authyo-chatlead'); ?></th>
-                        <td>
-                            <label>
-                                <input type="checkbox" name="authyo_chatlead_enable_widget" value="1" 
-                                       <?php checked(get_option('authyo_chatlead_enable_widget'), 1); ?> />
-                                <?php esc_html_e('Display chatbot widget on all pages', 'authyo-chatlead'); ?>
-                            </label>
-                            <p class="description">
-                                <?php esc_html_e('When enabled, the chatbot launcher will appear in the bottom-right corner of all pages. Alternatively, you can use the shortcode [authyo_chatlead] to display the chatbot on specific pages only.', 'authyo-chatlead'); ?>
-                            </p>
-                        </td>
-                    </tr>
-                    <tr valign="top">
-                        <th scope="row"><?php esc_html_e('Widget Title', 'authyo-chatlead'); ?></th>
-                        <td>
-                            <input type="text" name="authyo_chatlead_widget_title" value="<?php echo esc_attr(get_option('authyo_chatlead_widget_title', 'Chat With Us')); ?>" class="regular-text" placeholder="<?php esc_attr_e('e.g., Chat With Us', 'authyo-chatlead'); ?>" />
-                            <p class="description">
-                                <?php esc_html_e('This title will be displayed in the header of the chatbot window.', 'authyo-chatlead'); ?>
-                            </p>
-                        </td>
-                    </tr>
-                </table>
-                <?php submit_button(); ?>
-
-                <hr>
-                <p>
-                    <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin-post.php?action=authyo_chatlead_refresh_countries'), 'authyo_chatlead_refresh_countries')); ?>"
-                        class="button button-secondary"><?php esc_html_e('Refresh Country List Manually', 'authyo-chatlead'); ?></a>
-                </p>
+                <!-- Footer Section -->
+                <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #f0f0f0;">
+                    <h3 style="margin-top: 0;"><?php echo esc_html('Utilities'); ?></h3>
+                    <p class="description">
+                        <a href="<?php echo esc_url(wp_nonce_url(admin_url('admin-post.php?action=authyo_chatlead_refresh_countries'), 'authyo_chatlead_refresh_countries')); ?>"
+                            class="button button-secondary">🔄 <?php esc_html_e('Refresh Country List', 'authyo-chatlead'); ?></a>
+                    </p>
+                    <p class="description" style="color: #666; font-size: 12px; margin-top: 15px;">
+                        🤖 <strong>Authyo ChatLead v1.0</strong> • <a href="https://authyo.io" target="_blank">Learn more</a>
+                    </p>
+                </div>
             </form>
         </div>
 
@@ -492,31 +576,6 @@ class Authyo_ChatLead_Admin
         </div>
         <?php
     }
-
-    /**
-     * Get filter query string.
-     */
-    private function get_filter_query_string()
-    {
-        $params = array();
-        // phpcs:disable WordPress.Security.NonceVerification.Recommended
-        if (isset($_GET['s']) && !empty($_GET['s'])) {
-            $params['s'] = sanitize_text_field(wp_unslash($_GET['s']));
-        }
-        if (isset($_GET['date_from']) && !empty($_GET['date_from'])) {
-            $params['date_from'] = sanitize_text_field(wp_unslash($_GET['date_from']));
-        }
-        if (isset($_GET['date_to']) && !empty($_GET['date_to'])) {
-            $params['date_to'] = sanitize_text_field(wp_unslash($_GET['date_to']));
-        }
-        if (isset($_GET['verification']) && !empty($_GET['verification'])) {
-            $params['verification'] = sanitize_text_field(wp_unslash($_GET['verification']));
-        }
-        // phpcs:enable WordPress.Security.NonceVerification.Recommended
-
-        return !empty($params) ? '&' . http_build_query($params) : '';
-    }
-
 
     /**
      * Send test OTP via AJAX.

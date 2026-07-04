@@ -1,51 +1,651 @@
-#authyo_chatlead_test_verify_area {
-    display: none;
-    margin-top: 10px;
-    padding: 10px;
-    background: #f9f9f9;
-    border: 1px solid #ddd;
-    max-width: 400px;
+/* ===== Modern Admin Dashboard ===== */
+
+.wrap {
+    max-width: 100% !important;
+    width: auto !important;
+    box-sizing: border-box;
+    overflow-x: hidden;
 }
 
-#authyo_chatlead_test_mask_id {
-    background: #f0f0f0;
-    color: #555;
-}
-
-#authyo_chatlead_verify_result {
-    margin-left: 10px;
-    font-weight: bold;
-}
-
-#authyo_chatlead_test_result {
-    margin-left: 10px;
-    font-weight: bold;
-    display: block;
-    margin-top: 5px;
-}
-
-.authyo-help-text {
-    background-color: #f0f6fb;
-    border-left: 4px solid #72aee6;
-    padding: 12px;
-    margin-top: 15px;
+.wrap > h2 {
     display: flex;
     align-items: center;
+    gap: 12px;
+    margin-bottom: 20px;
+    font-size: 24px;
+    font-weight: 600;
+    color: #1a1a1a;
+}
+
+.wrap > h2::before {
+    content: "🤖";
+    font-size: 28px;
+}
+
+.wrap h3 {
+    font-size: 18px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin-top: 30px;
+    margin-bottom: 18px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid #f0f0f0;
+}
+
+/* Settings Form Layout */
+.wrap form {
+    max-width: 100% !important;
+    width: auto !important;
+    box-sizing: border-box;
+    overflow-x: hidden;
+}
+
+.wrap form .table-wrap {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 30px;
+    margin-bottom: 30px;
+}
+
+/* Responsive - single column on smaller screens */
+@media (max-width: 1200px) {
+    .wrap form .table-wrap {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Modern Table/Card Styling */
+.form-table {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    transition: all 0.3s ease;
+    max-width: 100%;
+    box-sizing: border-box !important;
+}
+
+.form-table tbody {
+    display: contents !important;
+}
+
+.form-table:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.form-table th {
+    padding: 0;
+    font-weight: 600;
+    color: #1a1a1a;
+    border-bottom: none;
+    text-align: left;
+    width: 100%;
+    font-size: 13px;
+}
+
+.form-table td {
+    padding: 0;
+    border-bottom: none;
+}
+
+.form-table tr {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-bottom: none;
+}
+
+.form-table tr:last-child {
+    border-bottom: none;
+}
+
+/* Form Inputs */
+.form-table input[type="text"],
+.form-table input[type="email"],
+.form-table input[type="password"],
+.form-table textarea,
+.form-table select {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    font-size: 14px;
+    transition: all 0.3s ease;
+    box-sizing: border-box;
+}
+
+.form-table input[type="text"]:focus,
+.form-table input[type="email"]:focus,
+.form-table input[type="password"]:focus,
+.form-table textarea:focus,
+.form-table select:focus {
+    border-color: #0073aa;
+    box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.1);
+    outline: none;
+}
+
+.form-table .regular-text {
+    max-width: min(400px, 100%);
+}
+
+.form-table .large-text {
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+}
+
+/* Checkboxes */
+.form-table input[type="checkbox"] {
+    margin-right: 8px;
+    cursor: pointer;
+    width: auto;
+    accent-color: #0073aa;
+}
+
+.form-table label {
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    font-size: 14px;
+    margin-bottom: 10px;
+}
+
+/* Description Text */
+.form-table .description {
+    display: block;
+    margin-top: 8px;
+    font-size: 13px;
+    color: #666;
+    line-height: 1.5;
+}
+
+/* Help Text Box */
+.authyo-help-text {
+    background: linear-gradient(135deg, #f0f6fb 0%, #e8f2f9 100%);
+    border-left: 4px solid #0073aa;
+    border-radius: 6px;
+    padding: 15px 16px;
+    margin-top: 15px;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
     font-size: 13px;
     color: #3c434a;
+    line-height: 1.5;
 }
 
 .authyo-help-text .dashicons {
-    margin-right: 8px;
-    color: #72aee6;
+    color: #0073aa;
+    font-size: 18px;
+    flex-shrink: 0;
+    margin-top: 2px;
 }
 
 .authyo-help-text a {
-    margin-left: 4px;
+    color: #0073aa;
     text-decoration: none;
     font-weight: 500;
+    margin-left: 4px;
 }
 
 .authyo-help-text a:hover {
     text-decoration: underline;
+}
+
+/* Test Configuration Section */
+#authyo_chatlead_test_verify_area {
+    display: none;
+    margin-top: 15px;
+    padding: 16px;
+    background: #f9f9f9;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    max-width: 100%;
+}
+
+#authyo_chatlead_test_verify_area p {
+    margin: 10px 0;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+#authyo_chatlead_test_mask_id {
+    background: #f5f5f5;
+    color: #555;
+    cursor: not-allowed;
+}
+
+#authyo_chatlead_verify_result,
+#authyo_chatlead_test_result {
+    margin-left: 10px;
+    font-weight: 600;
+    display: block;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+#authyo_chatlead_verify_result.success,
+#authyo_chatlead_test_result.success {
+    background-color: #d4edda;
+    color: #155724;
+    border: 1px solid #c3e6cb;
+}
+
+#authyo_chatlead_verify_result.error,
+#authyo_chatlead_test_result.error {
+    background-color: #f8d7da;
+    color: #721c24;
+    border: 1px solid #f5c6cb;
+}
+
+/* Buttons */
+.button {
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    border: none;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    text-decoration: none;
+}
+
+.button-primary {
+    background-color: #0073aa;
+    color: white;
+}
+
+.button-primary:hover {
+    background-color: #005a87;
+    box-shadow: 0 2px 8px rgba(0, 115, 170, 0.3);
+}
+
+.button-secondary {
+    background-color: #f0f0f0;
+    color: #1a1a1a;
+    border: 1px solid #ddd;
+}
+
+.button-secondary:hover {
+    background-color: #e5e5e5;
+    border-color: #ccc;
+}
+
+/* HR Separator */
+hr {
+    margin: 40px 0;
+    border: none;
+    border-top: 1px solid #f0f0f0;
+}
+
+/* Submit Button Area */
+.submit {
+    padding: 20px 0;
+    margin-top: 30px;
+    border-top: 1px solid #f0f0f0;
+}
+
+/* Sections Container */
+.settings-section {
+    margin-bottom: 30px;
+}
+
+/* Icon Badges for Sections */
+.settings-section h3::before {
+    content: "";
+    display: inline-block;
+    width: 24px;
+    height: 24px;
+    margin-right: 10px;
+    background-size: contain;
+    vertical-align: middle;
+}
+
+.settings-section.api-section h3::before {
+    content: "🔑";
+    font-size: 20px;
+    margin-right: 8px;
+}
+
+.settings-section.widget-section h3::before {
+    content: "⚙️";
+    font-size: 20px;
+    margin-right: 8px;
+}
+
+.settings-section.greeting-section h3::before {
+    content: "💬";
+    font-size: 20px;
+    margin-right: 8px;
+}
+
+.settings-section.appearance-section h3::before {
+    content: "🎨";
+    font-size: 20px;
+    margin-right: 8px;
+}
+
+/* Settings Sections (from do_settings_sections) */
+.wrap .settings-section {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    transition: all 0.3s ease;
+}
+
+.wrap .settings-section:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.wrap .settings-section h2 {
+    margin-top: 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin-bottom: 15px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #f0f0f0;
+}
+
+.wrap .settings-section p {
+    font-size: 13px;
+    color: #666;
+    margin-bottom: 10px;
+    line-height: 1.5;
+}
+
+/* WordPress customizer sections */
+#authyo_chatlead_appearance_section {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 20px;
+    margin: 20px 0 !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    transition: all 0.3s ease;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+#authyo_chatlead_appearance_section:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+#authyo_chatlead_appearance_section h2 {
+    margin-top: 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: #1a1a1a;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #f0f0f0;
+}
+
+#authyo_chatlead_appearance_section h2::before {
+    content: "🎨";
+    font-size: 18px;
+    margin-right: 8px;
+}
+
+#authyo_chatlead_appearance_section > p {
+    font-size: 13px;
+    color: #666;
+    margin-bottom: 15px;
+    line-height: 1.5;
+}
+
+/* Appearance section form-table: 2-column grid layout */
+#authyo_chatlead_appearance_section table.form-table {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+#authyo_chatlead_appearance_section table.form-table tbody {
+    display: contents !important;
+}
+
+#authyo_chatlead_appearance_section table.form-table tr {
+    display: flex !important;
+    flex-direction: column !important;
+    padding: 15px !important;
+    border: 1px solid #f0f0f0 !important;
+    border-radius: 6px !important;
+    margin: 0 !important;
+    gap: 6px !important;
+    background: #fafafa !important;
+}
+
+#authyo_chatlead_appearance_section table.form-table tr:hover {
+    border-color: #ccc !important;
+}
+
+#authyo_chatlead_appearance_section table.form-table th,
+#authyo_chatlead_appearance_section table.form-table td {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+}
+
+/* Chatbot Display Mode field spans full width (2 columns) */
+#authyo_chatlead_appearance_section table.form-table tr:last-child {
+    grid-column: 1 / -1 !important;
+}
+
+@media (max-width: 768px) {
+    #authyo_chatlead_appearance_section table.form-table {
+        grid-template-columns: 1fr !important;
+    }
+}
+
+/* Fieldset styling for radio buttons */
+#authyo_chatlead_appearance_section fieldset {
+    border: none;
+    padding: 0;
+    margin: 0;
+}
+
+#authyo_chatlead_appearance_section fieldset legend {
+    display: none;
+}
+
+#authyo_chatlead_appearance_section fieldset label {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 13px;
+    color: #333;
+}
+
+#authyo_chatlead_appearance_section fieldset input[type="radio"] {
+    margin-right: 6px;
+    cursor: pointer;
+    accent-color: #0073aa;
+}
+
+#authyo_chatlead_appearance_section fieldset .description {
+    margin-left: 22px;
+    margin-top: 2px;
+    margin-bottom: 8px;
+    font-size: 11px;
+    color: #888;
+    display: block;
+}
+
+/* Modern Grid Layout for Form Tables inside settings sections */
+.settings-section table.form-table {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.settings-section table.form-table tbody {
+    display: contents !important;
+}
+
+.settings-section table.form-table:hover {
+    box-shadow: none !important;
+}
+
+.settings-section table.form-table tr {
+    display: flex !important;
+    flex-direction: column !important;
+    padding: 15px !important;
+    border: 1px solid #f0f0f0 !important;
+    border-radius: 6px !important;
+    margin: 0 !important;
+    gap: 6px !important;
+    background: #fafafa !important;
+}
+
+.settings-section table.form-table tr:hover {
+    border-color: #ccc !important;
+}
+
+.settings-section table.form-table th,
+.settings-section table.form-table td {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    font-weight: 600;
+    color: #1a1a1a;
+    text-align: left;
+    font-size: 13px;
+    margin: 0;
+}
+
+.settings-section table.form-table td {
+    font-weight: normal;
+}
+
+/* Fields with longer content span full width */
+.settings-section.test-section table.form-table tr,
+.settings-section.greeting-section table.form-table tr:last-child {
+    grid-column: 1 / -1 !important;
+}
+
+@media (max-width: 768px) {
+    .settings-section table.form-table {
+        grid-template-columns: 1fr !important;
+    }
+}
+
+/* Form Controls */
+.settings-section .form-table input[type="text"],
+.settings-section .form-table input[type="email"],
+.settings-section .form-table input[type="password"],
+.settings-section .form-table select,
+#authyo_chatlead_appearance_section .form-table input[type="text"],
+#authyo_chatlead_appearance_section .form-table input[type="email"],
+#authyo_chatlead_appearance_section .form-table input[type="password"],
+#authyo_chatlead_appearance_section .form-table select {
+    width: 100%;
+    max-width: min(400px, 100%);
+    padding: 8px 12px;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    font-size: 14px;
+    transition: all 0.3s ease;
+    box-sizing: border-box;
+}
+
+.settings-section .form-table input:focus,
+.settings-section .form-table select:focus,
+#authyo_chatlead_appearance_section .form-table input:focus,
+#authyo_chatlead_appearance_section .form-table select:focus {
+    border-color: #0073aa;
+    box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.1);
+    outline: none;
+}
+
+/* Color Picker */
+.settings-section .form-table input[type="color"],
+#authyo_chatlead_appearance_section .form-table input[type="color"] {
+    width: 50px;
+    height: 34px;
+    padding: 2px;
+    cursor: pointer;
+    border-radius: 4px;
+    border: 2px solid #ddd;
+}
+
+.settings-section .form-table input[type="color"]:hover,
+#authyo_chatlead_appearance_section .form-table input[type="color"]:hover {
+    border-color: #0073aa;
+    box-shadow: 0 2px 6px rgba(0, 115, 170, 0.2);
+}
+
+/* Description Text */
+.settings-section .form-table .description,
+#authyo_chatlead_appearance_section .form-table .description {
+    font-size: 12px;
+    color: #666;
+    line-height: 1.4;
+    margin: 4px 0 0 0;
+    display: block;
+}
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+    .wrap h2 {
+        font-size: 22px;
+    }
+
+    .wrap h3 {
+        font-size: 16px;
+    }
+
+    .settings-section {
+        padding: 15px;
+    }
+
+    #authyo_chatlead_appearance_section {
+        padding: 15px !important;
+    }
+
+    .settings-section .form-table tr,
+    #authyo_chatlead_appearance_section .form-table tr {
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .settings-section .form-table th,
+    #authyo_chatlead_appearance_section .form-table th {
+        width: 100%;
+        min-width: 0;
+        padding: 0 0 2px 0;
+    }
+}
+
+@media (max-width: 480px) {
+    .settings-section {
+        padding: 12px;
+    }
+
+    #authyo_chatlead_appearance_section {
+        padding: 12px !important;
+    }
 }

@@ -39,12 +39,35 @@ class Authyo_ChatLead_Public
     {
         wp_enqueue_script($this->plugin_name, plugin_dir_url(__FILE__) . 'js/authyo-chatlead-chat.js', array('jquery'), $this->version, true);
 
+        // Prepare greeting messages
+        $custom_greetings = get_option('authyo_chatlead_greeting_messages', '');
+        $greetings_array = array();
+        if (!empty($custom_greetings)) {
+            $lines = explode("\n", $custom_greetings);
+            foreach ($lines as $line) {
+                $line = trim($line);
+                if (!empty($line)) {
+                    $greetings_array[] = $line;
+                }
+            }
+        }
+
+        // Check if API credentials are configured
+        $app_id = get_option('authyo_chatlead_app_id', '');
+        $client_id = get_option('authyo_chatlead_client_id', '');
+        $client_secret = get_option('authyo_chatlead_client_secret', '');
+        $api_configured = !empty($app_id) && !empty($client_id) && !empty($client_secret);
+
         // Pass REST API configuration to the script
         wp_localize_script($this->plugin_name, 'authyoChatLeadParams', array(
             'restUrl' => esc_url_raw(rest_url('authyo-chatlead/v1/')),
-            'nonce' => wp_create_nonce('wp_rest'), // Standard WP REST nonce
-            'countryListUrl' => esc_url_raw(content_url('/uploads/authyo-chatlead/countries.json')), // Path to cached JSON
+            'nonce' => wp_create_nonce('wp_rest'),
+            'countryListUrl' => esc_url_raw(content_url('/uploads/authyo-chatlead/countries.json')),
             'widgetTitle' => esc_html(get_option('authyo_chatlead_widget_title', 'Chat With Us')),
+            'enableGreeting' => (bool) get_option('authyo_chatlead_enable_greeting', 1),
+            'customGreetings' => $greetings_array,
+            'botMode' => sanitize_text_field(get_option('authyo_chatlead_bot_mode', 'advanced')),
+            'apiConfigured' => $api_configured,
         ));
     }
 

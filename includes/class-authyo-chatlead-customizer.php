@@ -64,6 +64,23 @@ class Authyo_ChatLead_Customizer
         register_setting($this->plugin_name, 'authyo_chatlead_theme_color', array('sanitize_callback' => 'sanitize_hex_color'));
         register_setting($this->plugin_name, 'authyo_chatlead_position_desktop', array('sanitize_callback' => 'sanitize_text_field'));
         register_setting($this->plugin_name, 'authyo_chatlead_position_mobile', array('sanitize_callback' => 'sanitize_text_field'));
+
+        // Robot and Message color customization
+        register_setting($this->plugin_name, 'authyo_chatlead_robot_accent_color', array('sanitize_callback' => 'sanitize_hex_color'));
+        register_setting($this->plugin_name, 'authyo_chatlead_robot_eye_color', array('sanitize_callback' => 'sanitize_hex_color'));
+        register_setting($this->plugin_name, 'authyo_chatlead_bot_msg_bg', array('sanitize_callback' => 'sanitize_hex_color'));
+        register_setting($this->plugin_name, 'authyo_chatlead_bot_msg_color', array('sanitize_callback' => 'sanitize_hex_color'));
+
+        // Bot mode setting
+        register_setting($this->plugin_name, 'authyo_chatlead_bot_mode', array('sanitize_callback' => array($this, 'sanitize_bot_mode')));
+    }
+
+    /**
+     * Sanitize bot mode selection.
+     */
+    public function sanitize_bot_mode($value) {
+        $allowed = array('advanced', 'basic');
+        return in_array($value, $allowed, true) ? $value : 'advanced';
     }
 
     /**
@@ -77,7 +94,11 @@ class Authyo_ChatLead_Customizer
             'authyo_chatlead_appearance_section',
             __('Chatbot Appearance', 'authyo-chatlead'),
             array($this, 'render_section_description'),
-            $this->plugin_name
+            $this->plugin_name,
+            array(
+                'before_section' => '<div id="authyo_chatlead_appearance_section">',
+                'after_section' => '</div>',
+            )
         );
 
         add_settings_field(
@@ -100,6 +121,46 @@ class Authyo_ChatLead_Customizer
             'authyo_chatlead_position_mobile',
             __('Mobile Position', 'authyo-chatlead'),
             array($this, 'render_mobile_position_field'),
+            $this->plugin_name,
+            'authyo_chatlead_appearance_section'
+        );
+
+        add_settings_field(
+            'authyo_chatlead_robot_accent_color',
+            __('Robot Accent Color', 'authyo-chatlead'),
+            array($this, 'render_robot_accent_color_field'),
+            $this->plugin_name,
+            'authyo_chatlead_appearance_section'
+        );
+
+        add_settings_field(
+            'authyo_chatlead_robot_eye_color',
+            __('Robot Eye Color', 'authyo-chatlead'),
+            array($this, 'render_robot_eye_color_field'),
+            $this->plugin_name,
+            'authyo_chatlead_appearance_section'
+        );
+
+        add_settings_field(
+            'authyo_chatlead_bot_msg_bg',
+            __('Bot Message Background', 'authyo-chatlead'),
+            array($this, 'render_bot_msg_bg_field'),
+            $this->plugin_name,
+            'authyo_chatlead_appearance_section'
+        );
+
+        add_settings_field(
+            'authyo_chatlead_bot_msg_color',
+            __('Bot Message Text Color', 'authyo-chatlead'),
+            array($this, 'render_bot_msg_color_field'),
+            $this->plugin_name,
+            'authyo_chatlead_appearance_section'
+        );
+
+        add_settings_field(
+            'authyo_chatlead_bot_mode',
+            __('Chatbot Display Mode', 'authyo-chatlead'),
+            array($this, 'render_bot_mode_field'),
             $this->plugin_name,
             'authyo_chatlead_appearance_section'
         );
@@ -167,6 +228,75 @@ class Authyo_ChatLead_Customizer
         <?php
     }
 
+    public function render_robot_accent_color_field()
+    {
+        $color = get_option('authyo_chatlead_robot_accent_color', '#FF8C00');
+        ?>
+        <input type="color" name="authyo_chatlead_robot_accent_color" value="<?php echo esc_attr($color); ?>" />
+        <p class="description">
+            <?php esc_html_e('Select the accent color for the robot (cape, feet, antenna).', 'authyo-chatlead'); ?>
+        </p>
+        <?php
+    }
+
+    public function render_robot_eye_color_field()
+    {
+        $color = get_option('authyo_chatlead_robot_eye_color', '#7DE4F7');
+        ?>
+        <input type="color" name="authyo_chatlead_robot_eye_color" value="<?php echo esc_attr($color); ?>" />
+        <p class="description">
+            <?php esc_html_e('Select the color for the robot\'s eyes and smile.', 'authyo-chatlead'); ?>
+        </p>
+        <?php
+    }
+
+    public function render_bot_msg_bg_field()
+    {
+        $color = get_option('authyo_chatlead_bot_msg_bg', '#e0e0e0');
+        ?>
+        <input type="color" name="authyo_chatlead_bot_msg_bg" value="<?php echo esc_attr($color); ?>" />
+        <p class="description">
+            <?php esc_html_e('Select the background color for bot messages.', 'authyo-chatlead'); ?>
+        </p>
+        <?php
+    }
+
+    public function render_bot_msg_color_field()
+    {
+        $color = get_option('authyo_chatlead_bot_msg_color', '#333333');
+        ?>
+        <input type="color" name="authyo_chatlead_bot_msg_color" value="<?php echo esc_attr($color); ?>" />
+        <p class="description">
+            <?php esc_html_e('Select the text color for bot messages.', 'authyo-chatlead'); ?>
+        </p>
+        <?php
+    }
+
+    public function render_bot_mode_field()
+    {
+        $mode = get_option('authyo_chatlead_bot_mode', 'advanced');
+        ?>
+        <fieldset>
+            <legend class="screen-reader-text"><span><?php esc_html_e('Chatbot Display Mode', 'authyo-chatlead'); ?></span></legend>
+            <label>
+                <input type="radio" name="authyo_chatlead_bot_mode" value="advanced" <?php checked($mode, 'advanced'); ?> />
+                <strong><?php esc_html_e('Advanced Robot', 'authyo-chatlead'); ?></strong>
+                <p class="description" style="margin-left: 24px; margin-top: 5px;">
+                    <?php esc_html_e('Full-featured animated robot with all gestures, animations, and interactive behaviors.', 'authyo-chatlead'); ?>
+                </p>
+            </label>
+            <br/>
+            <label>
+                <input type="radio" name="authyo_chatlead_bot_mode" value="basic" <?php checked($mode, 'basic'); ?> />
+                <strong><?php esc_html_e('Basic Chatbot', 'authyo-chatlead'); ?></strong>
+                <p class="description" style="margin-left: 24px; margin-top: 5px;">
+                    <?php esc_html_e('Simple chatbot without animations. Lighter and faster on mobile devices.', 'authyo-chatlead'); ?>
+                </p>
+            </label>
+        </fieldset>
+        <?php
+    }
+
     /**
      * Generate CSS based on position settings.
      */
@@ -210,28 +340,45 @@ class Authyo_ChatLead_Customizer
         $desktop_pos = get_option('authyo_chatlead_position_desktop', 'bottom-right');
         $mobile_pos = get_option('authyo_chatlead_position_mobile', 'bottom-right');
 
+        // New color options
+        $robot_accent_color = get_option('authyo_chatlead_robot_accent_color', '#FF8C00');
+        $robot_eye_color = get_option('authyo_chatlead_robot_eye_color', '#7DE4F7');
+        $bot_msg_bg = get_option('authyo_chatlead_bot_msg_bg', '#e0e0e0');
+        $bot_msg_color = get_option('authyo_chatlead_bot_msg_color', '#333333');
+
+        $safe_color = sanitize_hex_color($color);
+        $safe_robot_accent = sanitize_hex_color($robot_accent_color);
+        $safe_robot_eye = sanitize_hex_color($robot_eye_color);
+        $safe_bot_bg = sanitize_hex_color($bot_msg_bg);
+        $safe_bot_color = sanitize_hex_color($bot_msg_color);
         $custom_css = "
             /* Custom Theme Color */
-            .authyo-chatlead-launcher, 
-            .authyo-chatlead-header, 
-            .authyo-chatlead-message.user, 
+            .authyo-chatlead-header,
+            .authyo-chatlead-message.user,
             .authyo-chatlead-retry-btn,
             .authyo-chatlead-input-area button {
-                background-color: " . sanitize_hex_color($color) . " !important;
+                background-color: " . $safe_color . " !important;
             }
-            .authyo-chatlead-launcher:focus, 
+            .authyo-chatlead-launcher:focus,
             .authyo-chatlead-close-btn:focus,
             .authyo-chatlead-input-area button:focus {
-                outline-color: " . sanitize_hex_color($color) . " !important;
+                outline-color: " . $safe_color . " !important;
             }
-            .authyo-chatlead-input-area input:focus, 
-            .authyo-chatlead-input-area select:focus, 
+            .authyo-chatlead-input-area input:focus,
+            .authyo-chatlead-input-area select:focus,
             .authyo-chatlead-input-area textarea:focus {
-                border-color: " . sanitize_hex_color($color) . " !important;
-                box-shadow: 0 0 0 2px " . $this->hex2rgba(sanitize_hex_color($color), 0.1) . " !important;
+                border-color: " . $safe_color . " !important;
+                box-shadow: 0 0 0 2px " . $this->hex2rgba($safe_color, 0.1) . " !important;
             }
             .authyo-chatlead-message.user {
-                border-color: " . sanitize_hex_color($color) . " !important;
+                border-color: " . $safe_color . " !important;
+            }
+            /* Robot speech bubble border accent */
+            .authyo-robot-speech {
+                border: 2px solid " . $safe_color . " !important;
+            }
+            .authyo-robot-speech::after {
+                border-left-color: " . $safe_color . " !important;
             }
             
             /* Desktop Position */
@@ -253,7 +400,7 @@ class Authyo_ChatLead_Customizer
                 #authyo-chatlead-widget {
                     " . $this->get_position_css($mobile_pos, true) . "
                 }
-                
+
                 " . (strpos($mobile_pos, 'left') !== false ? "
                 .authyo-chatlead-window,
                 .authyo-chatlead-launcher {
@@ -267,6 +414,22 @@ class Authyo_ChatLead_Customizer
                     right: 0 !important;
                 }
                 ") . "
+            }
+
+            /* Robot Accent Color (Cape, Feet, Antenna) */
+            .authyo-robot-cape { fill: " . $safe_robot_accent . " !important; }
+            .authyo-robot-antenna-tip { fill: " . $safe_robot_accent . " !important; }
+            .authyo-robot-leg-left-group ellipse,
+            .authyo-robot-leg-right-group ellipse { fill: " . $safe_robot_accent . " !important; }
+
+            /* Robot Eye Color */
+            .authyo-robot-eye { fill: " . $safe_robot_eye . " !important; }
+            .authyo-robot-smile { stroke: " . $safe_robot_eye . " !important; }
+
+            /* Bot Message Styling */
+            .authyo-chatlead-message.bot {
+                background-color: " . $safe_bot_bg . " !important;
+                color: " . $safe_bot_color . " !important;
             }
         ";
 
