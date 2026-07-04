@@ -65,12 +65,12 @@
             // Load saved position from localStorage
             this.loadWidgetPosition();
 
-            // Helper: get pageX/pageY from mouse or touch event
+            // Helper: get clientX/clientY from mouse or touch event (viewport-relative)
             const getPointer = (e) => {
                 if (e.touches && e.touches.length) {
-                    return { pageX: e.touches[0].pageX, pageY: e.touches[0].pageY };
+                    return { clientX: e.touches[0].clientX, clientY: e.touches[0].clientY };
                 }
-                return { pageX: e.pageX, pageY: e.pageY };
+                return { clientX: e.clientX, clientY: e.clientY };
             };
 
             // Drag start handler (mouse + touch)
@@ -82,25 +82,21 @@
                 const ptr = getPointer(e);
                 this.state.isDragging = true;
                 this.state.didDrag = false;
-                this.state.dragStartPos = { x: ptr.pageX, y: ptr.pageY };
+                this.state.dragStartPos = { x: ptr.clientX, y: ptr.clientY };
                 const rect = $widget[0].getBoundingClientRect();
 
-                // Convert from fixed to absolute positioning (add scroll offset)
-                if ($widget.css('position') === 'fixed') {
-                    const scrollX = window.pageXOffset || document.documentElement.scrollLeft;
-                    const scrollY = window.pageYOffset || document.documentElement.scrollTop;
-                    $widget.css({
-                        position: 'absolute',
-                        left: (rect.left + scrollX) + 'px',
-                        top: (rect.top + scrollY) + 'px',
-                        right: 'auto',
-                        bottom: 'auto'
-                    });
-                }
+                // Ensure widget stays fixed so it doesn't scroll with the page
+                $widget.css({
+                    position: 'fixed',
+                    left: rect.left + 'px',
+                    top: rect.top + 'px',
+                    right: 'auto',
+                    bottom: 'auto'
+                });
 
                 this.state.dragOffset = {
-                    x: ptr.pageX - rect.left - (window.pageXOffset || 0),
-                    y: ptr.pageY - rect.top - (window.pageYOffset || 0)
+                    x: ptr.clientX - rect.left,
+                    y: ptr.clientY - rect.top
                 };
 
             };
@@ -113,8 +109,8 @@
 
                 // Mark as actual drag only after moving 5px+ (prevents click conflicts)
                 if (!this.state.didDrag) {
-                    const dx = ptr.pageX - this.state.dragStartPos.x;
-                    const dy = ptr.pageY - this.state.dragStartPos.y;
+                    const dx = ptr.clientX - this.state.dragStartPos.x;
+                    const dy = ptr.clientY - this.state.dragStartPos.y;
                     if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
                     this.state.didDrag = true;
                     $widget.addClass('authyo-dragging');
@@ -123,8 +119,8 @@
                 // Only prevent default (text selection, etc.) during actual drag
                 if (e.cancelable) e.preventDefault();
 
-                const newLeft = ptr.pageX - this.state.dragOffset.x;
-                const newTop = ptr.pageY - this.state.dragOffset.y;
+                const newLeft = ptr.clientX - this.state.dragOffset.x;
+                const newTop = ptr.clientY - this.state.dragOffset.y;
 
                 const $launcher = $('#authyo-chatlead-launcher');
                 const launcherWidth = $launcher.outerWidth() || 120;
@@ -132,25 +128,18 @@
                 const isChatOpen = $('#authyo-chatlead-window').hasClass('authyo-chatlead-open');
                 const chatWindowWidth = isChatOpen ? ($('#authyo-chatlead-window').outerWidth() || 350) : 0;
 
-                // Keep widget within bounds
+                // Keep widget within viewport bounds (fixed positioning = viewport coords)
                 const padding = 5;
-                const scrollX = window.pageXOffset || document.documentElement.scrollLeft;
-                const scrollY = window.pageYOffset || document.documentElement.scrollTop;
-                const viewportWidth = document.documentElement.clientWidth;
-                // Use full page height so robot can be dragged to the very bottom
-                const pageHeight = Math.max(
-                    document.documentElement.scrollHeight,
-                    document.body.scrollHeight,
-                    window.innerHeight
-                );
+                const viewportWidth = window.innerWidth;
+                const viewportHeight = window.innerHeight;
                 // Launcher extends LEFT from widget position, so minLeft must keep it on screen
                 // Chat window also extends left, so use the wider of the two
                 const leftExtent = Math.max(launcherWidth, chatWindowWidth);
-                const minLeft = scrollX + leftExtent + padding;
+                const minLeft = leftExtent + padding;
                 const minTop = padding;
                 // Widget position IS the right edge (0-width container), so go near viewport right
-                const maxLeft = scrollX + viewportWidth - padding;
-                const maxTop = pageHeight - launcherHeight - padding;
+                const maxLeft = viewportWidth - padding;
+                const maxTop = viewportHeight - launcherHeight - padding;
 
                 const constrainedLeft = Math.max(minLeft, Math.min(newLeft, maxLeft));
                 const constrainedTop = Math.max(minTop, Math.min(newTop, maxTop));
@@ -215,13 +204,13 @@
                     const launcherHeight = $launcher.outerHeight() || 140;
 
                     // Validate position is within current viewport
-                    const maxLeft = window.innerWidth - launcherWidth - 5;
+                    const maxLeft = window.innerWidth - 5;
                     const maxTop = window.innerHeight - launcherHeight - 5;
-                    const safeLeft = Math.max(5, Math.min(position.left, maxLeft));
+                    const safeLeft = Math.max(launcherWidth + 5, Math.min(position.left, maxLeft));
                     const safeTop = Math.max(5, Math.min(position.top, maxTop));
 
                     $widget.css({
-                        position: 'absolute',
+                        position: 'fixed',
                         left: safeLeft + 'px',
                         top: safeTop + 'px',
                         right: 'auto',
@@ -1804,11 +1793,13 @@
 
         askPhoneNumber: function (field) {
             this.addMessage(field.bot_message || 'Please enter your phone number (without country code).', 'bot');
+            const willVerify = field.verify_otp !== false && this.isApiConfigured();
+            const btnLabel = willVerify ? 'Send OTP' : 'Next';
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="tel" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
+                    <input type="tel" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
                            aria-label="Phone number" required>
-                    <button type="submit" aria-label="Send OTP">Send OTP</button>
+                    <button type="submit" aria-label="${btnLabel}">${btnLabel}</button>
                 </form>
             `, (phone) => {
                 if (!this.patterns.phone.test(phone)) {

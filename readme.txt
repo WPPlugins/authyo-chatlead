@@ -3,7 +3,7 @@ Contributors: konceptwise
 Tags: lead capture, otp verification, chatbot, contact form, lead management
 Requires at least: 5.0
 Tested up to: 7.0
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -99,6 +99,10 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 
 == Changelog ==
 
+= 1.0.3 =
+* Performance improvement: Phone number button now shows "Next" instead of "Send OTP" when Authyo API keys are not configured
+* Performance improvement: Fixed chatbot widget scrolling with the page — widget now stays fixed in place on both desktop and mobile
+
 = 1.0.2 =
 * Performance improvement
 
@@ -120,6 +124,9 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 * Complete uninstall cleanup
 
 == Upgrade Notice ==
+
+= 1.0.3 =
+Performance improvement: Smarter button labels based on API configuration. Recommended update for all users.
 
 = 1.0.2 =
 Performance improvement and security hardening. Recommended update for all users.
