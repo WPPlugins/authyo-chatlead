@@ -1,5 +1,9 @@
 <?php
 
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 /**
  * Fired during plugin activation
  *
@@ -96,14 +100,14 @@ class Authyo_ChatLead_Activator
 			phone_verified tinyint(1) DEFAULT 0,
 			message text DEFAULT '',
 			meta_json longtext DEFAULT NULL,
-			created_at datetime DEFAULT '0000-00-00 00:00:00',
+			created_at datetime DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY  (id),
 			KEY created_at (created_at),
 			KEY email (email),
 			KEY phone (phone)
 		) $charset_collate;";
 
-        require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         dbDelta($sql);
     }
 

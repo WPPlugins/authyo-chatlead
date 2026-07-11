@@ -29,6 +29,11 @@ class Authyo_ChatLead_Country_Loader
             return false;
         }
 
+        $status_code = wp_remote_retrieve_response_code($response);
+        if ($status_code < 200 || $status_code >= 300) {
+            return false;
+        }
+
         $body = wp_remote_retrieve_body($response);
         $data = json_decode($body, true);
 

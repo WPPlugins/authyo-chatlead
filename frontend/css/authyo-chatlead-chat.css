@@ -33,7 +33,7 @@
 }
 
 .authyo-chatlead-launcher:focus {
-    outline: none;
+    outline: 2px solid transparent; /* Visible in Windows High Contrast Mode */
 }
 
 .authyo-chatlead-launcher:focus-visible {

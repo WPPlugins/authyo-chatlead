@@ -1,6 +1,11 @@
 (function ($) {
     'use strict';
 
+    // Escape string for safe use in HTML
+    function escHtml(s) { return $('<div>').text(String(s || '')).html(); }
+    // Escape string for safe use in HTML attributes
+    function escAttr(s) { return $('<div>').text(String(s || '')).html().replace(/"/g, '&quot;'); }
+
     const FormBuilder = {
         fields: [],
         successMessage: '',
@@ -55,7 +60,7 @@
                             <div class="authyo-chatlead-field-item-header">
                                 <div class="authyo-chatlead-field-item-title">
                                     <span class="authyo-chatlead-drag-handle">⋮⋮</span>
-                                    <span>${icon} ${field.label}</span>
+                                    <span>${escHtml(icon)} ${escHtml(field.label)}</span>
                                 </div>
                                 <div class="authyo-chatlead-field-item-actions">
                                     <label class="authyo-chatlead-field-toggle">
@@ -68,11 +73,11 @@
                             <div class="authyo-chatlead-field-details">
                                 <div>
                                     <label style="display:block; font-size:12px; margin-bottom:3px;">Label</label>
-                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-label" value="${field.label}" placeholder="Field Label">
+                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-label" value="${escAttr(field.label)}" placeholder="Field Label">
                                 </div>
                                 <div>
                                     <label style="display:block; font-size:12px; margin-bottom:3px;">Placeholder</label>
-                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-placeholder" value="${field.placeholder}" placeholder="Placeholder text">
+                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-placeholder" value="${escAttr(field.placeholder)}" placeholder="Placeholder text">
                                 </div>
                                 <div class="authyo-chatlead-field-checkbox">
                                     <input type="checkbox" class="authyo-chatlead-field-required" ${field.required ? 'checked' : ''}>
@@ -86,7 +91,7 @@
                                 ` : '<div></div>'}
                                 <div style="grid-column: span 2;">
                                     <label style="display:block; font-size:12px; margin-bottom:3px;">Bot Prompt (Question)</label>
-                                    <textarea class="authyo-chatlead-field-input authyo-chatlead-field-bot-message" rows="2" placeholder="What the bot will ask user...">${field.bot_message || ''}</textarea>
+                                    <textarea class="authyo-chatlead-field-input authyo-chatlead-field-bot-message" rows="2" placeholder="What the bot will ask user...">${escHtml(field.bot_message || '')}</textarea>
                                     <p style="font-size:10px; color:#666; margin:2px 0 0 0;">Leave empty to use default prompt.</p>
                                 </div>
                                 <div>
@@ -113,7 +118,7 @@
                     <h3 style="margin-top:0;">Form Settings</h3>
                     <div style="margin-bottom:15px;">
                         <label style="display:block; font-weight:bold; margin-bottom:5px;">Success Message</label>
-                        <textarea id="authyo-chatlead-success-message" class="authyo-chatlead-field-input" rows="3" style="width:100%; box-sizing:border-box;" placeholder="Enter message to show after form submission...">${this.successMessage}</textarea>
+                        <textarea id="authyo-chatlead-success-message" class="authyo-chatlead-field-input" rows="3" style="width:100%; box-sizing:border-box;" placeholder="Enter message to show after form submission...">${escHtml(this.successMessage)}</textarea>
                         <p class="description">This message will be shown to the user once they complete all fields.</p>
                     </div>
                 </div>

@@ -61,7 +61,7 @@ class Authyo_ChatLead_Api_Client
             $body['maskId'] = $maskId;
         }
 
-        return $this->make_request($endpoint, $body, 'GET');
+        return $this->make_request($endpoint, $body, 'POST');
     }
 
     /**
@@ -141,7 +141,6 @@ class Authyo_ChatLead_Api_Client
             return false;
         }
 
-        $key = wp_salt('auth');
         $parts = explode('::', base64_decode($value), 2);
 
         if (count($parts) !== 2) {
@@ -151,6 +150,16 @@ class Authyo_ChatLead_Api_Client
         $encrypted_data = $parts[0];
         $iv = $parts[1];
 
-        return openssl_decrypt($encrypted_data, 'aes-256-cbc', $key, 0, $iv);
+        // Try normalized key first (new format)
+        $key = substr(hash('sha256', wp_salt('auth'), true), 0, 32);
+        $result = openssl_decrypt($encrypted_data, 'aes-256-cbc', $key, 0, $iv);
+
+        if ($result !== false) {
+            return $result;
+        }
+
+        // Fallback: try legacy key (raw wp_salt) for secrets encrypted before v1.0.4
+        $legacy_key = wp_salt('auth');
+        return openssl_decrypt($encrypted_data, 'aes-256-cbc', $legacy_key, 0, $iv);
     }
 }

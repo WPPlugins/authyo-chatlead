@@ -123,7 +123,7 @@
 .form-table select:focus {
     border-color: #0073aa;
     box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.1);
-    outline: none;
+    outline: 2px solid transparent; /* Visible in Windows High Contrast Mode */
 }
 
 .form-table .regular-text {
@@ -322,6 +322,12 @@ hr {
     margin-right: 8px;
 }
 
+.settings-section.email-section h3::before {
+    content: "📧";
+    font-size: 20px;
+    margin-right: 8px;
+}
+
 .settings-section.appearance-section h3::before {
     content: "🎨";
     font-size: 20px;
@@ -461,7 +467,15 @@ hr {
 }
 
 #authyo_chatlead_appearance_section fieldset legend {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 #authyo_chatlead_appearance_section fieldset label {
@@ -578,7 +592,7 @@ hr {
 #authyo_chatlead_appearance_section .form-table select:focus {
     border-color: #0073aa;
     box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.1);
-    outline: none;
+    outline: 2px solid transparent; /* Visible in Windows High Contrast Mode */
 }
 
 /* Color Picker */

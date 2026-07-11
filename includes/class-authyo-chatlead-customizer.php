@@ -90,15 +90,21 @@ class Authyo_ChatLead_Customizer
     {
         // We are hooking into the existing settings page rendered by Authyo_ChatLead_Admin
         // Since do_settings_sections($this->plugin_name) is called there, we just need to add the section.
+        $section_args = array();
+        // before_section/after_section args require WP 6.1+
+        if (version_compare(get_bloginfo('version'), '6.1', '>=')) {
+            $section_args = array(
+                'before_section' => '<div id="authyo_chatlead_appearance_section">',
+                'after_section' => '</div>',
+            );
+        }
+
         add_settings_section(
             'authyo_chatlead_appearance_section',
             __('Chatbot Appearance', 'authyo-chatlead'),
             array($this, 'render_section_description'),
             $this->plugin_name,
-            array(
-                'before_section' => '<div id="authyo_chatlead_appearance_section">',
-                'after_section' => '</div>',
-            )
+            $section_args
         );
 
         add_settings_field(

@@ -65,6 +65,7 @@ class Authyo_ChatLead
         $this->plugin_name = 'authyo-chatlead';
 
         $this->load_dependencies();
+        $this->set_locale();
         $this->define_admin_hooks();
         $this->define_public_hooks();
     }
@@ -123,6 +124,31 @@ class Authyo_ChatLead
 
         $this->loader = new Authyo_ChatLead_Loader();
 
+    }
+
+    /**
+     * Define the locale for this plugin for internationalization.
+     *
+     * @since    1.0.4
+     * @access   private
+     */
+    private function set_locale()
+    {
+        $this->loader->add_action('init', $this, 'load_textdomain');
+    }
+
+    /**
+     * Load the plugin text domain for translation.
+     *
+     * @since    1.0.4
+     */
+    public function load_textdomain()
+    {
+        load_plugin_textdomain(
+            'authyo-chatlead',
+            false,
+            dirname(plugin_basename(AUTHYO_CHATLEAD_PATH)) . '/languages/'
+        );
     }
 
     /**

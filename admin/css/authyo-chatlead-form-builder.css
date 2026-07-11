@@ -150,7 +150,7 @@
 
 .authyo-chatlead-field-input:focus {
     border-color: #0073aa;
-    outline: none;
+    outline: 2px solid transparent; /* Visible in Windows High Contrast Mode */
     box-shadow: 0 0 0 1px #0073aa;
 }
 
@@ -227,6 +227,11 @@
     background: #005177;
 }
 
+.authyo-chatlead-save-config-btn:focus {
+    outline: 2px solid #0073aa;
+    outline-offset: 2px;
+}
+
 .authyo-chatlead-save-config-btn:disabled {
     background: #ccc;
     cursor: not-allowed;
@@ -245,6 +250,11 @@
 
 .authyo-chatlead-reset-config-btn:hover {
     background: #fef7f7;
+}
+
+.authyo-chatlead-reset-config-btn:focus {
+    outline: 2px solid #d63638;
+    outline-offset: 2px;
 }
 
 /* Status Messages */

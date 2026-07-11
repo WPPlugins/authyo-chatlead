@@ -48,7 +48,7 @@
             }
 
             this.fetchConfig();
-            this.fetchCountries();
+            // Countries are lazy-loaded when the phone field is reached (see askPhone)
             this.bindWindowResize();
         },
 
@@ -185,7 +185,7 @@
 
         saveWidgetPosition: function (position) {
             try {
-                localStorage.setItem('authyo_chatlead_position', JSON.stringify(position));
+                localStorage.setItem('authyo_chatlead_position_' + window.location.hostname, JSON.stringify(position));
                 this.state.savedPosition = position;
             } catch (e) {
                 // localStorage might be unavailable in private mode
@@ -195,7 +195,7 @@
 
         loadWidgetPosition: function () {
             try {
-                const saved = localStorage.getItem('authyo_chatlead_position');
+                const saved = localStorage.getItem('authyo_chatlead_position_' + window.location.hostname);
                 if (saved) {
                     const position = JSON.parse(saved);
                     const $widget = $('#authyo-chatlead-widget');
@@ -308,11 +308,17 @@
             });
         },
 
-        fetchCountries: function () {
+        fetchCountries: function (callback) {
             $.getJSON(authyoChatLeadParams.countryListUrl, (data) => {
                 this.state.countries = data.data || data || [];
+                if (typeof callback === 'function') {
+                    callback();
+                }
             }).fail(() => {
                 // console.error('Authyo ChatLead: Failed to load countries');
+                if (typeof callback === 'function') {
+                    callback();
+                }
             });
         },
 
@@ -1373,7 +1379,7 @@
                         this.startFlow();
                     } else {
                         // Config not loaded yet — show loading and wait
-                        this.addMessage('Loading...', 'bot');
+                        this.addMessage(authyoChatLeadParams.i18n.loading, 'bot');
                         const waitForConfig = setInterval(() => {
                             if (this.state.config.length > 0) {
                                 clearInterval(waitForConfig);
@@ -1386,7 +1392,7 @@
                             clearInterval(waitForConfig);
                             if (this.state.config.length === 0) {
                                 $('#authyo-chatlead-messages .authyo-chatlead-message:last').remove();
-                                this.addMessage('Unable to load form. Please refresh the page.', 'bot');
+                                this.addMessage(authyoChatLeadParams.i18n.unable_to_load, 'bot');
                             }
                         }, 10000);
                     }
@@ -1421,7 +1427,7 @@
         },
 
         addVerificationBadge: function (type) {
-            const badge = `<span class="authyo-chatlead-verified-badge">✓ ${type} verified</span>`;
+            const badge = `<span class="authyo-chatlead-verified-badge">✓ ${type} ${authyoChatLeadParams.i18n.verified}</span>`;
             $('#authyo-chatlead-messages').append(`<div class="authyo-chatlead-message bot">${badge}</div>`);
             this.scrollToBottom();
         },
@@ -1444,7 +1450,7 @@
             if (isLoading) {
                 btn.html('<span class="authyo-chatlead-spinner"></span>').prop('disabled', true);
             } else {
-                btn.text('Send').prop('disabled', false);
+                btn.text(authyoChatLeadParams.i18n.send).prop('disabled', false);
             }
         },
 
@@ -1505,7 +1511,7 @@
                 const hpVal = $('input[name="authyo_chatlead_hp"]').val();
 
                 if (!val && this.state.currentField.required) {
-                    this.showError('This field is required');
+                    this.showError(authyoChatLeadParams.i18n.field_required);
                     return;
                 }
 
@@ -1522,16 +1528,16 @@
         // --- Field Handlers ---
 
         askName: function (field) {
-            this.addMessage(field.bot_message || `What is your name?`, 'bot');
+            this.addMessage(field.bot_message || authyoChatLeadParams.i18n.ask_name, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
                     <input type="text" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
                            aria-label="Your name" ${field.required ? 'required' : ''}>
-                    <button type="submit" aria-label="Send name">Send</button>
+                    <button type="submit" aria-label="Send name">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 if (!this.patterns.name.test(val)) {
-                    this.showError('Please enter a valid name (at least 2 characters)');
+                    this.showError(authyoChatLeadParams.i18n.invalid_name);
                     return;
                 }
                 this.addMessage(val, 'user');
@@ -1542,16 +1548,16 @@
         },
 
         askEmail: function (field) {
-            this.addMessage(field.bot_message || `What is your email address?`, 'bot');
+            this.addMessage(field.bot_message || authyoChatLeadParams.i18n.ask_email, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
                     <input type="email" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
                            aria-label="Your email" ${field.required ? 'required' : ''}>
-                    <button type="submit" aria-label="Send email">Send</button>
+                    <button type="submit" aria-label="Send email">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 if (!this.patterns.email.test(val)) {
-                    this.showError('Please enter a valid email address');
+                    this.showError(authyoChatLeadParams.i18n.invalid_email);
                     return;
                 }
                 this.addMessage(val, 'user');
@@ -1568,7 +1574,7 @@
         },
 
         sendEmailOtp: function (email) {
-            this.addMessage('Sending OTP to ' + email + '...', 'bot');
+            this.addMessage(authyoChatLeadParams.i18n.sending_otp_to + ' ' + email + '...', 'bot');
             this.setLoading(true);
             this.startProcessing();
 
@@ -1583,7 +1589,7 @@
                     this.setLoading(false);
                     this.stopProcessing();
                     if (res.success) {
-                        this.addMessage('OTP sent! Please check your email.', 'bot');
+                        this.addMessage(authyoChatLeadParams.i18n.otp_sent_email, 'bot');
 
                         let maskId = null;
                         if (res.maskId) {
@@ -1601,14 +1607,14 @@
                         }
                         this.askOtp('email');
                     } else {
-                        this.showError('Error sending OTP. Please try again.');
+                        this.showError(authyoChatLeadParams.i18n.error_sending_otp);
                         this.addRetryButton(() => this.sendEmailOtp(email));
                     }
                 },
                 error: (xhr) => {
                     this.setLoading(false);
                     this.stopProcessing();
-                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || 'Error sending OTP';
+                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoChatLeadParams.i18n.error_sending_otp;
                     this.addMessage(errorMsg, 'bot');
                     this.addRetryButton(() => this.sendEmailOtp(email));
                 }
@@ -1616,24 +1622,24 @@
         },
 
         askOtp: function (type) {
-            this.addMessage('Please enter the OTP sent to you.', 'bot');
+            this.addMessage(authyoChatLeadParams.i18n.enter_otp, 'bot');
             const showFallback = type === 'phone';
             this.renderInput(`
                 <form id="authyo-chatlead-otp-form" style="display:flex; width:100%; gap:5px; flex-direction:column;">
                     <div style="display:flex; width:100%; gap:5px;">
                         <input type="text" id="authyo-chatlead-input-val" placeholder="123456" 
                                aria-label="OTP code" maxlength="6" required style="flex:1;">
-                        <button type="submit" aria-label="Verify OTP">Verify</button>
+                        <button type="submit" aria-label="Verify OTP">${authyoChatLeadParams.i18n.verify}</button>
                     </div>
                 </form>
                 ${showFallback ? `
                 <div style="text-align:center; margin-top:5px;">
-                    <button type="button" class="authyo-chatlead-fallback-btn" style="background:none; border:none; color:white; text-decoration:underline; cursor:pointer; font-size:12px;">Try another method</button>
+                    <button type="button" class="authyo-chatlead-fallback-btn" style="background:none; border:none; color:white; text-decoration:underline; cursor:pointer; font-size:12px;">${authyoChatLeadParams.i18n.try_another_method}</button>
                 </div>
                 ` : ''}
             `, (otp) => {
                 if (!/^\d{4,6}$/.test(otp)) {
-                    this.showError('Please enter a valid OTP (4-6 digits)');
+                    this.showError(authyoChatLeadParams.i18n.invalid_otp);
                     return;
                 }
                 this.addMessage(otp, 'user');
@@ -1723,15 +1729,15 @@
                 launcher.addClass('authyo-robot-chat-open');
             }, 2800);
 
-            this.addMessage('The entered OTP is incorrect.', 'bot');
-            const changeLabel = type === 'email' ? 'Change Email' : 'Change Phone Number';
+            this.addMessage(authyoChatLeadParams.i18n.otp_incorrect, 'bot');
+            const changeLabel = type === 'email' ? authyoChatLeadParams.i18n.change_email : authyoChatLeadParams.i18n.change_phone;
             const isPhone = type === 'phone';
 
             $('#authyo-chatlead-input-area').html(`
                 <div style="padding:10px; text-align:center; display:flex; flex-direction:column; gap:8px;">
-                    <button class="authyo-chatlead-otp-retry-btn" style="background:#0073aa; color:white; border:none; padding:8px 15px; border-radius:4px; cursor:pointer;">Retry OTP</button>
+                    <button class="authyo-chatlead-otp-retry-btn" style="background:#0073aa; color:white; border:none; padding:8px 15px; border-radius:4px; cursor:pointer;">${authyoChatLeadParams.i18n.retry_otp}</button>
                     ${isPhone ? `
-                    <button class="authyo-chatlead-otp-method-btn" style="background:#f0f0f1; color:#2c3338; border:1px solid #c3c4c7; padding:8px 15px; border-radius:4px; cursor:pointer;">Try another method</button>
+                    <button class="authyo-chatlead-otp-method-btn" style="background:#f0f0f1; color:#2c3338; border:1px solid #c3c4c7; padding:8px 15px; border-radius:4px; cursor:pointer;">${authyoChatLeadParams.i18n.try_another_method}</button>
                     ` : ''}
                     <button class="authyo-chatlead-otp-change-btn" style="background:#f0f0f1; color:#2c3338; border:1px solid #c3c4c7; padding:8px 15px; border-radius:4px; cursor:pointer;">${changeLabel}</button>
                 </div>
@@ -1757,9 +1763,22 @@
         },
 
         askPhone: function (field) {
-            this.addMessage(field.bot_message || 'Please select your country.', 'bot');
+            // Lazy-load countries if not yet fetched
+            if (this.state.countries.length === 0) {
+                this.addMessage(authyoChatLeadParams.i18n.loading, 'bot');
+                this.fetchCountries(() => {
+                    $('#authyo-chatlead-messages .authyo-chatlead-message:last').remove();
+                    this.renderPhoneCountrySelector(field);
+                });
+                return;
+            }
+            this.renderPhoneCountrySelector(field);
+        },
 
-            let options = '<option value="">Select Country</option>';
+        renderPhoneCountrySelector: function (field) {
+            this.addMessage(field.bot_message || authyoChatLeadParams.i18n.select_country, 'bot');
+
+            let options = `<option value="">${authyoChatLeadParams.i18n.select_country_option}</option>`;
             this.state.countries.forEach(c => {
                 const code = c.countryCode || c.dial_code || '';
                 options += `<option value="${escAttr(code)}" data-name="${escAttr(c.name)}">${escAttr(c.name)} (${escAttr(code)})</option>`;
@@ -1768,7 +1787,7 @@
             $('#authyo-chatlead-input-area').html(`
                 <form style="display:flex; width:100%; gap:5px;">
                     <select id="authyo-chatlead-input-country" aria-label="Select country" required>${options}</select>
-                    <button type="submit" aria-label="Next">Next</button>
+                    <button type="submit" aria-label="Next">${authyoChatLeadParams.i18n.next}</button>
                 </form>
             `);
 
@@ -1778,13 +1797,13 @@
                 const countryName = $('#authyo-chatlead-input-country option:selected').data('name');
 
                 if (!dialCode) {
-                    this.showError('Please select a country');
+                    this.showError(authyoChatLeadParams.i18n.please_select_country);
                     return;
                 }
 
                 this.state.data.country_code = dialCode;
                 this.state.data.country_name = countryName;
-                this.addMessage(`Selected: ${countryName} (${dialCode})`, 'user');
+                this.addMessage(`${authyoChatLeadParams.i18n.selected}: ${countryName} (${dialCode})`, 'user');
                 this.askPhoneNumber(field);
             });
 
@@ -1792,9 +1811,9 @@
         },
 
         askPhoneNumber: function (field) {
-            this.addMessage(field.bot_message || 'Please enter your phone number (without country code).', 'bot');
+            this.addMessage(field.bot_message || authyoChatLeadParams.i18n.enter_phone, 'bot');
             const willVerify = field.verify_otp !== false && this.isApiConfigured();
-            const btnLabel = willVerify ? 'Send OTP' : 'Next';
+            const btnLabel = willVerify ? authyoChatLeadParams.i18n.send_otp : authyoChatLeadParams.i18n.next;
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
                     <input type="tel" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
@@ -1803,7 +1822,7 @@
                 </form>
             `, (phone) => {
                 if (!this.patterns.phone.test(phone)) {
-                    this.showError('Please enter a valid phone number (digits only)');
+                    this.showError(authyoChatLeadParams.i18n.invalid_phone);
                     return;
                 }
                 this.state.data.phone = phone;
@@ -1819,7 +1838,7 @@
         },
 
         askAuthWay: function (field) {
-            this.addMessage('How would you like to receive your OTP?', 'bot');
+            this.addMessage(authyoChatLeadParams.i18n.choose_otp_method, 'bot');
             this.renderInput(`
                 <div style="display:flex; flex-direction:column; gap:5px; width:100%;">
                     <button class="authyo-chatlead-method-btn" data-way="whatsapp" style="background:#25D366; color:white;">WhatsApp</button>
@@ -1837,7 +1856,7 @@
         },
 
         sendPhoneOtp: function (phone) {
-            this.addMessage(`Sending OTP via ${this.state.selectedAuthWay.toUpperCase()}...`, 'bot');
+            this.addMessage(`${authyoChatLeadParams.i18n.sending_otp_via} ${this.state.selectedAuthWay.toUpperCase()}...`, 'bot');
             this.setLoading(true);
             this.startProcessing();
 
@@ -1855,7 +1874,7 @@
                     this.setLoading(false);
                     this.stopProcessing();
                     if (res.success) {
-                        this.addMessage('OTP sent! Please check your phone.', 'bot');
+                        this.addMessage(authyoChatLeadParams.i18n.otp_sent_phone, 'bot');
 
                         let maskId = null;
                         if (res.maskId) {
@@ -1873,14 +1892,14 @@
                         }
                         this.askOtp('phone');
                     } else {
-                        this.showError('Error sending OTP. Please try again.');
+                        this.showError(authyoChatLeadParams.i18n.error_sending_otp);
                         this.addRetryButton(() => this.sendPhoneOtp(phone));
                     }
                 },
                 error: (xhr) => {
                     this.setLoading(false);
                     this.stopProcessing();
-                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || 'Error sending OTP';
+                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoChatLeadParams.i18n.error_sending_otp;
                     this.addMessage(errorMsg, 'bot');
                     this.addRetryButton(() => this.sendPhoneOtp(phone));
                 }
@@ -1888,12 +1907,12 @@
         },
 
         askMessage: function (field) {
-            this.addMessage(field.bot_message || field.label || 'How can we help you?', 'bot');
+            this.addMessage(field.bot_message || field.label || authyoChatLeadParams.i18n.how_can_help, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
                     <textarea id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
                                aria-label="Your message" rows="2" ${field.required ? 'required' : ''}></textarea>
-                    <button type="submit" aria-label="Send message">Send</button>
+                    <button type="submit" aria-label="Send message">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 this.addMessage(val, 'user');
@@ -1907,9 +1926,9 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="number" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
+                    <input type="number" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
                            aria-label="${field.label}" ${field.required ? 'required' : ''}>
-                    <button type="submit" aria-label="Send">Send</button>
+                    <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 this.addMessage(val, 'user');
@@ -1924,9 +1943,9 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <textarea id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
+                    <textarea id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
                                aria-label="${field.label}" rows="2" ${field.required ? 'required' : ''}></textarea>
-                    <button type="submit" aria-label="Send">Send</button>
+                    <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 this.addMessage(val, 'user');
@@ -1941,9 +1960,9 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="text" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
+                    <input type="text" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
                            aria-label="${field.label}" ${field.required ? 'required' : ''}>
-                    <button type="submit" aria-label="Send">Send</button>
+                    <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
                 this.addMessage(val, 'user');
@@ -1957,14 +1976,14 @@
         addRetryButton: function (callback) {
             $('#authyo-chatlead-input-area').html(`
                 <div style="padding:10px; text-align:center;">
-                    <button class="authyo-chatlead-retry-btn" aria-label="Retry">Retry</button>
+                    <button class="authyo-chatlead-retry-btn" aria-label="Retry">${authyoChatLeadParams.i18n.retry}</button>
                 </div>
             `);
             $('.authyo-chatlead-retry-btn').on('click', callback);
         },
 
         submitLead: function () {
-            this.addMessage('Submitting your details...', 'bot');
+            this.addMessage(authyoChatLeadParams.i18n.submitting, 'bot');
 
             // Safety check: ensure name and email are present at top level.
             // If missing (due to custom labels), search in meta.
@@ -1999,9 +2018,9 @@
                     this.setLoading(false);
                     this.stopProcessing();
                     if (res.success) {
-                        const successMsg = this.state.successMessage || 'Thank you! We will contact you soon. 🎉';
+                        const successMsg = this.state.successMessage || authyoChatLeadParams.i18n.default_success;
                         this.addMessage(successMsg, 'bot');
-                        $('#authyo-chatlead-input-area').html('<div style="padding:10px; text-align:center; color:#0073aa; font-weight:bold;">✓ Completed</div>');
+                        $('#authyo-chatlead-input-area').html('<div style="padding:10px; text-align:center; color:#0073aa; font-weight:bold;">✓ ' + authyoChatLeadParams.i18n.completed + '</div>');
 
                         // Auto-close chat and play thank-you celebration
                         setTimeout(() => {
@@ -2009,14 +2028,14 @@
                             this.playThankYouCelebration();
                         }, 2500);
                     } else {
-                        this.showError('Submission failed. Please try again.');
+                        this.showError(authyoChatLeadParams.i18n.submission_failed);
                         this.addRetryButton(() => this.submitLead());
                     }
                 },
                 error: (xhr) => {
                     this.setLoading(false);
                     this.stopProcessing();
-                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || 'Submission failed';
+                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoChatLeadParams.i18n.submission_failed;
                     this.addMessage(errorMsg, 'bot');
                     this.addRetryButton(() => this.submitLead());
                 }

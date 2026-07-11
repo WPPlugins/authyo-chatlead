@@ -82,7 +82,8 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
      */
     public function column_cb($item)
     {
-        return sprintf('<input type="checkbox" name="lead_ids[]" value="%d" />', $item['id']);
+        /* translators: %d: lead ID */
+        return sprintf('<input type="checkbox" name="lead_ids[]" value="%1$d" aria-label="%2$s" />', $item['id'], esc_attr(sprintf(__('Select lead %d', 'authyo-chatlead'), $item['id'])));
     }
 
     /**
@@ -172,10 +173,10 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
         }
 
         // Bulk delete
-        if ('delete' === $this->current_action() && isset($_POST['lead_ids'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        if ('delete' === $this->current_action() && isset($_REQUEST['lead_ids'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
             if (isset($_REQUEST['_wpnonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'])), 'bulk-leads')) {
-                $lead_ids = array_map('absint', $_POST['lead_ids']);
+                $lead_ids = array_map('absint', wp_unslash($_REQUEST['lead_ids']));
                 foreach ($lead_ids as $lead_id) {
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->delete($table_name, array('id' => $lead_id), array('%d'));
@@ -339,9 +340,11 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
 
         ?>
         <div class="alignleft actions">
-            <input type="date" name="date_from" value="<?php echo esc_attr($date_from); ?>"
+            <label for="authyo-chatlead-date-from" class="screen-reader-text"><?php esc_html_e('From date', 'authyo-chatlead'); ?></label>
+            <input type="date" id="authyo-chatlead-date-from" name="date_from" value="<?php echo esc_attr($date_from); ?>"
                 placeholder="<?php esc_attr_e('From', 'authyo-chatlead'); ?>">
-            <input type="date" name="date_to" value="<?php echo esc_attr($date_to); ?>"
+            <label for="authyo-chatlead-date-to" class="screen-reader-text"><?php esc_html_e('To date', 'authyo-chatlead'); ?></label>
+            <input type="date" id="authyo-chatlead-date-to" name="date_to" value="<?php echo esc_attr($date_to); ?>"
                 placeholder="<?php esc_attr_e('To', 'authyo-chatlead'); ?>">
 
             <select name="verification">

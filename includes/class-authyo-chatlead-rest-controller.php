@@ -83,21 +83,34 @@ class Authyo_ChatLead_Rest_Controller
 
     /**
      * Store a verification token after successful OTP verify.
+     * Stores both IP-bound and identifier-only tokens so mobile users
+     * who switch networks (WiFi to cellular) remain verified.
      */
     private function store_verification_token($type, $identifier)
     {
         $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
-        $token_key = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        // IP-bound token (stronger security)
+        $token_key_ip = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        set_transient($token_key_ip, 1, 10 * MINUTE_IN_SECONDS);
+        // Identifier-only token (fallback for IP changes)
+        $token_key = 'authyo_verified_' . $type . '_' . md5($identifier);
         set_transient($token_key, 1, 10 * MINUTE_IN_SECONDS);
     }
 
     /**
      * Check if a verification token exists.
+     * Checks both IP-bound and identifier-only tokens.
      */
     private function is_verified($type, $identifier)
     {
         $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown';
-        $token_key = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        // Check IP-bound token first
+        $token_key_ip = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
+        if (get_transient($token_key_ip)) {
+            return true;
+        }
+        // Fallback: identifier-only token (handles IP changes on mobile)
+        $token_key = 'authyo_verified_' . $type . '_' . md5($identifier);
         return (bool) get_transient($token_key);
     }
 
@@ -342,6 +355,82 @@ class Authyo_ChatLead_Rest_Controller
 
         $lead_id = $wpdb->insert_id;
 
+        // Send email notification if enabled
+        $this->maybe_send_email_notification($data);
+
         return rest_ensure_response(array('success' => true, 'lead_id' => $lead_id));
+    }
+
+    /**
+     * Send email notification for a new lead if enabled.
+     *
+     * @param array $data The lead data.
+     */
+    private function maybe_send_email_notification($data)
+    {
+        if (!get_option('authyo_chatlead_enable_email')) {
+            return;
+        }
+
+        $to = get_option('authyo_chatlead_email_to', get_option('admin_email'));
+        $from_email = get_option('authyo_chatlead_email_from', get_option('admin_email'));
+        $subject_template = get_option('authyo_chatlead_email_subject', 'New Lead from {site_name}');
+
+        if (empty($to)) {
+            return;
+        }
+
+        $site_name = get_bloginfo('name');
+
+        // Replace tags in subject
+        $subject = str_replace(
+            array('{site_name}', '{name}', '{email}', '{phone}'),
+            array($site_name, $data['name'], $data['email'], $data['phone']),
+            $subject_template
+        );
+
+        // Build email body
+        $body = '';
+        $body .= sprintf( "%s: %s\n", __('Name', 'authyo-chatlead'), $data['name'] );
+        $body .= sprintf( "%s: %s\n", __('Email', 'authyo-chatlead'), $data['email'] );
+
+        if (!empty($data['email_verified']) && $data['email_verified']) {
+            $body .= sprintf( "  %s\n", __('(Email Verified)', 'authyo-chatlead') );
+        }
+
+        if (!empty($data['country_name'])) {
+            $body .= sprintf( "%s: %s %s\n", __('Country', 'authyo-chatlead'), $data['country_name'], $data['country_code'] );
+        }
+
+        if (!empty($data['phone'])) {
+            $body .= sprintf( "%s: %s\n", __('Phone', 'authyo-chatlead'), $data['phone'] );
+            if (!empty($data['phone_verified']) && $data['phone_verified']) {
+                $body .= sprintf( "  %s\n", __('(Phone Verified)', 'authyo-chatlead') );
+            }
+        }
+
+        if (!empty($data['message'])) {
+            $body .= sprintf( "\n%s:\n%s\n", __('Message', 'authyo-chatlead'), $data['message'] );
+        }
+
+        // Additional meta fields
+        if (!empty($data['meta_json'])) {
+            $meta = json_decode($data['meta_json'], true);
+            if (is_array($meta) && !empty($meta)) {
+                $body .= "\n" . __('Additional Information', 'authyo-chatlead') . ":\n";
+                foreach ($meta as $key => $value) {
+                    $body .= sprintf( "  %s: %s\n", $key, $value );
+                }
+            }
+        }
+
+        $body .= "\n---\n";
+        $body .= sprintf( __('Submitted on %s via %s', 'authyo-chatlead'), $data['created_at'], $site_name );
+
+        $headers = array(
+            'From: ' . $site_name . ' <' . $from_email . '>',
+        );
+
+        wp_mail($to, $subject, $body, $headers);
     }
 }
