@@ -126,7 +126,16 @@ class Authyo_ChatLead_Public
      */
     public function render_shortcode($atts)
     {
-        // Enqueue assets only when shortcode is used (optimization)
+        // The old lead capture widget should only render in lead_only mode with builtin form.
+        // If CF7/WPForms is selected, the unified widget handles it (even in lead_only mode).
+        if ( class_exists( 'Authyo_AI_Chatbot' ) ) {
+            $mode        = Authyo_AI_Chatbot::get_chat_mode();
+            $form_source = get_option( 'authyo_ai_form_source', 'builtin' );
+            if ( $mode !== 'lead_only' || $form_source !== 'builtin' ) {
+                return ''; // Unified widget handles this
+            }
+        }
+
         $this->enqueue_styles();
         $this->enqueue_scripts();
 
@@ -138,7 +147,16 @@ class Authyo_ChatLead_Public
      */
     public function init_widget()
     {
-        if (get_option('authyo_chatlead_enable_widget', false)) {
+        // Old widget only loads for lead_only mode with builtin form source
+        if ( class_exists( 'Authyo_AI_Chatbot' ) ) {
+            $mode        = Authyo_AI_Chatbot::get_chat_mode();
+            $form_source = get_option( 'authyo_ai_form_source', 'builtin' );
+            if ( $mode !== 'lead_only' || $form_source !== 'builtin' ) {
+                return; // Unified widget handles this
+            }
+        }
+
+        if (get_option('authyo_ai_enable_widget', false)) {
             add_action('wp_footer', array($this, 'render_widget'));
         }
     }

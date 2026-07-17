@@ -41,6 +41,17 @@
     margin-right: 5px;
 }
 
+/* Lead Status Badges */
+.authyo-lead-status-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
 /* Responsive */
 @media screen and (max-width: 782px) {
     .authyo-chatlead-lead-detail .form-table th {

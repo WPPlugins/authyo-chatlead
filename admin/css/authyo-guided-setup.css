@@ -1,0 +1,660 @@
+/**
+ * Authyo Guided Setup Popup
+ * Animated step-by-step wizard overlay.
+ */
+
+/* ===== Button on Dashboard ===== */
+.authyo-guided-setup-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 28px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(135deg, #0073aa 0%, #005a87 100%);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.25s ease;
+    box-shadow: 0 4px 14px rgba(0, 115, 170, 0.35);
+}
+.authyo-guided-setup-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0, 115, 170, 0.45);
+    background: linear-gradient(135deg, #005a87 0%, #004466 100%);
+    color: #fff;
+}
+.authyo-guided-setup-btn:active { transform: translateY(0); }
+.authyo-guided-setup-btn-icon { font-size: 18px; }
+
+/* ===== Overlay ===== */
+.authyo-gs-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100002;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: authyoGsFadeIn 0.25s ease;
+    backdrop-filter: blur(3px);
+}
+
+/* ===== Modal ===== */
+.authyo-gs-modal {
+    position: relative;
+    width: 94%;
+    max-width: 660px;
+    max-height: 90vh;
+    background: #fff;
+    border-radius: 16px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    animation: authyoGsSlideUp 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+    overflow: hidden;
+}
+
+/* ===== Header ===== */
+.authyo-gs-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 18px 24px;
+    background: linear-gradient(135deg, #0073aa 0%, #005a87 100%);
+    color: #fff;
+}
+.authyo-gs-header-left { display: flex; align-items: center; gap: 12px; }
+.authyo-gs-logo { font-weight: 700; font-size: 17px; letter-spacing: -0.3px; }
+.authyo-gs-header-title { opacity: 0.85; font-size: 14px; }
+.authyo-gs-close {
+    background: rgba(255,255,255,0.15);
+    border: none;
+    color: #fff;
+    font-size: 22px;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.2s;
+}
+.authyo-gs-close:hover { background: rgba(255,255,255,0.3); }
+
+/* ===== Progress Bar ===== */
+.authyo-gs-progress {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px 24px 12px;
+    gap: 0;
+    border-bottom: 1px solid #eee;
+    background: #fafbfc;
+}
+.authyo-gs-progress-dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #e0e0e0;
+    color: #888;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.35s ease;
+    flex-shrink: 0;
+    position: relative;
+}
+.authyo-gs-progress-dot.active {
+    background: #0073aa;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(0, 115, 170, 0.4);
+    transform: scale(1.15);
+}
+.authyo-gs-progress-dot.done {
+    background: #00a32a;
+    color: #fff;
+}
+.authyo-gs-progress-line {
+    width: 28px;
+    height: 3px;
+    background: #e0e0e0;
+    border-radius: 2px;
+    transition: background 0.35s ease;
+    flex-shrink: 0;
+}
+.authyo-gs-progress-line.done {
+    background: #00a32a;
+}
+
+/* ===== Body (scrollable) ===== */
+.authyo-gs-body {
+    padding: 24px 28px 20px;
+    overflow-y: auto;
+    flex: 1;
+    position: relative;
+}
+
+/* ===== Step Panels ===== */
+.authyo-gs-step {
+    animation: authyoGsStepIn 0.35s ease;
+}
+.authyo-gs-step-header { margin-bottom: 20px; }
+.authyo-gs-step-header h2 { font-size: 20px; font-weight: 700; margin: 0 0 6px; color: #1d2327; }
+.authyo-gs-step-header p { color: #666; font-size: 14px; margin: 0; line-height: 1.5; }
+
+/* ===== Step 1: Mode Cards ===== */
+.authyo-gs-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-bottom: 16px;
+}
+.authyo-gs-mode-card {
+    cursor: pointer;
+    display: block;
+}
+.authyo-gs-mode-card input[type="radio"] { display: none; }
+.authyo-gs-mode-inner {
+    border: 2px solid #e0e0e0;
+    border-radius: 12px;
+    padding: 18px 14px;
+    text-align: center;
+    transition: all 0.25s ease;
+    position: relative;
+    background: #fff;
+}
+.authyo-gs-mode-card input:checked + .authyo-gs-mode-inner {
+    border-color: #0073aa;
+    background: #f0f7fc;
+    box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.15);
+}
+.authyo-gs-mode-card:hover .authyo-gs-mode-inner { border-color: #0073aa; }
+.authyo-gs-mode-icon { font-size: 28px; margin-bottom: 8px; }
+.authyo-gs-mode-name { font-weight: 700; font-size: 14px; margin-bottom: 4px; color: #1d2327; }
+.authyo-gs-mode-desc { font-size: 12px; color: #666; line-height: 1.4; }
+.authyo-gs-badge-recommended {
+    display: inline-block;
+    margin-top: 8px;
+    padding: 2px 10px;
+    background: #0073aa;
+    color: #fff;
+    border-radius: 10px;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* ===== Step 2: Provider Cards ===== */
+.authyo-gs-provider-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+}
+.authyo-gs-provider-card { cursor: pointer; display: block; }
+.authyo-gs-provider-card input[type="radio"] { display: none; }
+.authyo-gs-provider-inner {
+    border: 2px solid #e8e8e8;
+    border-radius: 10px;
+    padding: 12px 8px;
+    text-align: center;
+    transition: all 0.2s ease;
+    background: #fff;
+}
+.authyo-gs-provider-card input:checked + .authyo-gs-provider-inner {
+    border-color: #0073aa;
+    background: #f0f7fc;
+    box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.12);
+}
+.authyo-gs-provider-card:hover .authyo-gs-provider-inner { border-color: #999; }
+.authyo-gs-provider-icon {
+    font-size: 13px;
+    font-weight: 800;
+    color: #0073aa;
+    background: #e8f4fa;
+    display: inline-block;
+    padding: 4px 8px;
+    border-radius: 6px;
+    margin-bottom: 6px;
+}
+.authyo-gs-provider-name { font-size: 12px; font-weight: 600; color: #333; }
+
+/* ===== Form Fields ===== */
+.authyo-gs-field { margin-bottom: 14px; }
+.authyo-gs-field label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #444;
+    margin-bottom: 5px;
+}
+.authyo-gs-field input[type="text"],
+.authyo-gs-field input[type="url"],
+.authyo-gs-field input[type="password"],
+.authyo-gs-field textarea,
+.authyo-gs-field select {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1.5px solid #ddd;
+    border-radius: 8px;
+    font-size: 14px;
+    transition: border-color 0.2s;
+    box-sizing: border-box;
+    background: #fff;
+}
+.authyo-gs-field input:focus,
+.authyo-gs-field textarea:focus,
+.authyo-gs-field select:focus {
+    border-color: #0073aa;
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(0, 115, 170, 0.1);
+}
+.authyo-gs-two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+}
+.authyo-gs-key-row { display: flex; gap: 8px; }
+.authyo-gs-key-row input { flex: 1; }
+.authyo-gs-hint { font-size: 12px; color: #888; margin: 4px 0 0; }
+.authyo-gs-hint a { color: #0073aa; }
+.authyo-gs-key-set { color: #00a32a !important; font-weight: 500; }
+.authyo-gs-optional { font-size: 12px; color: #999; font-style: italic; margin: 8px 0 0; }
+
+/* ===== Test Connection Row ===== */
+.authyo-gs-test-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+#authyo-gs-test-result { font-size: 13px; font-weight: 500; }
+#authyo-gs-test-result.success { color: #00a32a; }
+#authyo-gs-test-result.error { color: #d63638; }
+
+/* ===== Tabs (KB step) ===== */
+.authyo-gs-tabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 14px;
+    background: #f0f0f0;
+    border-radius: 8px;
+    padding: 3px;
+}
+.authyo-gs-tab {
+    flex: 1;
+    padding: 8px 12px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: #666;
+    transition: all 0.2s;
+}
+.authyo-gs-tab.active {
+    background: #fff;
+    color: #0073aa;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+}
+.authyo-gs-tab-panel { display: none; }
+.authyo-gs-tab-panel.active { display: block; animation: authyoGsFadeIn 0.2s ease; }
+
+/* ===== Step 5: Field Toggles ===== */
+.authyo-gs-fields-list {
+    border: 1px solid #eee;
+    border-radius: 10px;
+    overflow: hidden;
+}
+.authyo-gs-field-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid #f0f0f0;
+    transition: background 0.15s;
+}
+.authyo-gs-field-row:last-child { border-bottom: none; }
+.authyo-gs-field-row:hover { background: #fafbfc; }
+.authyo-gs-field-icon { font-size: 20px; width: 28px; text-align: center; flex-shrink: 0; }
+.authyo-gs-field-info { flex: 1; }
+.authyo-gs-field-label { font-weight: 600; font-size: 14px; color: #333; }
+.authyo-gs-field-type { font-size: 11px; color: #999; margin-left: 6px; }
+.authyo-gs-field-toggles { display: flex; align-items: center; gap: 10px; }
+
+/* Mini toggle */
+.authyo-gs-mini-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    color: #888;
+}
+.authyo-gs-mini-toggle input { display: none; }
+.authyo-gs-mini-slider {
+    width: 34px;
+    height: 18px;
+    background: #ccc;
+    border-radius: 9px;
+    position: relative;
+    transition: background 0.2s;
+}
+.authyo-gs-mini-slider::after {
+    content: '';
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    background: #fff;
+    border-radius: 50%;
+    top: 2px;
+    left: 2px;
+    transition: transform 0.2s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+.authyo-gs-mini-toggle input:checked + .authyo-gs-mini-slider { background: #0073aa; }
+.authyo-gs-mini-toggle input:checked + .authyo-gs-mini-slider::after { transform: translateX(16px); }
+.authyo-gs-mini-label { font-weight: 600; }
+
+/* ===== KB Existing Sources (Step 3) ===== */
+.authyo-gs-kb-existing { margin-bottom: 4px; }
+.authyo-gs-kb-existing h3 { font-size: 15px; font-weight: 700; margin: 0 0 10px; color: #1d2327; }
+.authyo-gs-kb-list {
+    border: 1px solid #e8e8e8;
+    border-radius: 10px;
+    overflow: hidden;
+    margin-bottom: 4px;
+}
+.authyo-gs-kb-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid #f0f0f0;
+}
+.authyo-gs-kb-item:last-child { border-bottom: none; }
+.authyo-gs-kb-item:hover { background: #fafbfc; }
+.authyo-gs-kb-item-icon { font-size: 18px; flex-shrink: 0; }
+.authyo-gs-kb-item-info { flex: 1; min-width: 0; }
+.authyo-gs-kb-item-title {
+    display: block;
+    font-weight: 600;
+    font-size: 13px;
+    color: #1d2327;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.authyo-gs-kb-item-meta { font-size: 11px; color: #888; }
+.authyo-gs-kb-item-badge {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: #0073aa;
+    background: #e8f4fa;
+    padding: 2px 8px;
+    border-radius: 8px;
+    flex-shrink: 0;
+}
+
+/* ===== OTP Test Section (Step 4) ===== */
+.authyo-gs-otp-save-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 14px 0 4px;
+}
+.authyo-gs-divider {
+    border-top: 1px solid #e8e8e8;
+    margin: 18px 0 14px;
+}
+.authyo-gs-otp-test-section h3 {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0 0 4px;
+    color: #1d2327;
+}
+.authyo-gs-otp-row {
+    margin-bottom: 12px;
+}
+.authyo-gs-otp-row .authyo-gs-btn {
+    margin-top: 2px;
+}
+.authyo-gs-inline-result {
+    font-size: 13px;
+    font-weight: 500;
+    margin-left: 4px;
+}
+.authyo-gs-inline-result.success { color: #00a32a; }
+.authyo-gs-inline-result.error { color: #d63638; }
+.authyo-gs-otp-verified-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    background: #e6f7e9;
+    color: #00a32a;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    margin-top: 8px;
+}
+
+/* ===== Color picker ===== */
+.authyo-gs-color-row { display: flex; align-items: center; gap: 12px; }
+.authyo-gs-color-row input[type="color"] {
+    width: 44px;
+    height: 36px;
+    border: 2px solid #ddd;
+    border-radius: 8px;
+    cursor: pointer;
+    padding: 2px;
+}
+.authyo-gs-color-label { font-size: 14px; font-weight: 500; color: #555; font-family: monospace; }
+
+/* ===== Step 7: Summary ===== */
+.authyo-gs-summary {
+    border: 1px solid #e8e8e8;
+    border-radius: 10px;
+    padding: 0;
+    margin-bottom: 18px;
+    overflow: hidden;
+}
+.authyo-gs-summary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 16px;
+    border-bottom: 1px solid #f0f0f0;
+    font-size: 13px;
+}
+.authyo-gs-summary-row:last-child { border-bottom: none; }
+.authyo-gs-summary-label { color: #666; font-weight: 500; }
+.authyo-gs-summary-value { font-weight: 600; color: #1d2327; }
+.authyo-gs-summary-value.set { color: #00a32a; }
+.authyo-gs-summary-value.not-set { color: #999; font-style: italic; }
+
+/* ===== Enable Widget Toggle ===== */
+.authyo-gs-enable-row {
+    background: #f8f9fa;
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+}
+.authyo-gs-toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+}
+.authyo-gs-toggle-label input { display: none; }
+.authyo-gs-toggle-switch {
+    width: 48px;
+    height: 26px;
+    background: #ccc;
+    border-radius: 13px;
+    position: relative;
+    transition: background 0.25s;
+    flex-shrink: 0;
+}
+.authyo-gs-toggle-switch::after {
+    content: '';
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    background: #fff;
+    border-radius: 50%;
+    top: 2px;
+    left: 2px;
+    transition: transform 0.25s;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.2);
+}
+.authyo-gs-toggle-label input:checked ~ .authyo-gs-toggle-switch { background: #00a32a; }
+.authyo-gs-toggle-label input:checked ~ .authyo-gs-toggle-switch::after { transform: translateX(22px); }
+.authyo-gs-toggle-text strong { display: block; font-size: 14px; color: #1d2327; margin-bottom: 2px; }
+.authyo-gs-toggle-text span { font-size: 12px; color: #888; }
+
+/* ===== Actions ===== */
+.authyo-gs-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid #eee;
+}
+.authyo-gs-actions > div { display: flex; gap: 8px; }
+
+/* Buttons */
+.authyo-gs-btn {
+    padding: 10px 22px;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+.authyo-gs-btn-next {
+    background: #0073aa;
+    color: #fff;
+}
+.authyo-gs-btn-next:hover { background: #005a87; }
+.authyo-gs-btn-back {
+    background: #f0f0f0;
+    color: #555;
+}
+.authyo-gs-btn-back:hover { background: #e0e0e0; }
+.authyo-gs-btn-skip {
+    background: transparent;
+    color: #999;
+    text-decoration: underline;
+}
+.authyo-gs-btn-skip:hover { color: #666; }
+.authyo-gs-btn-finish {
+    background: linear-gradient(135deg, #00a32a 0%, #008a22 100%);
+    color: #fff;
+    padding: 12px 28px;
+    font-size: 15px;
+}
+.authyo-gs-btn-finish:hover {
+    background: linear-gradient(135deg, #008a22 0%, #006b1a 100%);
+    box-shadow: 0 4px 14px rgba(0, 163, 42, 0.3);
+}
+.authyo-gs-btn-sm {
+    padding: 8px 14px;
+    border: 1.5px solid #ddd;
+    border-radius: 6px;
+    background: #fff;
+    font-size: 13px;
+    font-weight: 500;
+    color: #555;
+    cursor: pointer;
+    transition: all 0.2s;
+    white-space: nowrap;
+}
+.authyo-gs-btn-sm:hover { border-color: #999; background: #f8f8f8; }
+.authyo-gs-btn-outline {
+    border-color: #0073aa;
+    color: #0073aa;
+}
+.authyo-gs-btn-outline:hover { background: #f0f7fc; }
+.authyo-gs-btn:disabled, .authyo-gs-btn-sm:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* ===== Error Messages ===== */
+.authyo-gs-error {
+    color: #d63638;
+    font-size: 13px;
+    margin-top: 8px;
+    min-height: 18px;
+}
+
+/* ===== Success Screen ===== */
+.authyo-gs-success {
+    text-align: center;
+    padding: 50px 20px !important;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+.authyo-gs-success-icon {
+    font-size: 64px;
+    margin-bottom: 16px;
+    animation: authyoGsBounce 0.6s ease;
+}
+.authyo-gs-success h2 { font-size: 24px; margin-bottom: 8px; }
+.authyo-gs-success p { color: #666; margin-bottom: 24px; }
+.authyo-gs-success .authyo-gs-btn {
+    padding: 14px 36px;
+    font-size: 16px;
+}
+
+/* ===== Animations ===== */
+@keyframes authyoGsFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+@keyframes authyoGsSlideUp {
+    from { opacity: 0; transform: translateY(30px) scale(0.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes authyoGsStepIn {
+    from { opacity: 0; transform: translateX(30px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+@keyframes authyoGsStepOut {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(-30px); }
+}
+@keyframes authyoGsBounce {
+    0% { transform: scale(0.3); opacity: 0; }
+    50% { transform: scale(1.1); }
+    70% { transform: scale(0.95); }
+    100% { transform: scale(1); opacity: 1; }
+}
+
+/* ===== Responsive ===== */
+@media (max-width: 680px) {
+    .authyo-gs-modal { max-width: 100%; border-radius: 12px; margin: 8px; }
+    .authyo-gs-mode-grid { grid-template-columns: 1fr; }
+    .authyo-gs-provider-grid { grid-template-columns: repeat(3, 1fr); }
+    .authyo-gs-two-col { grid-template-columns: 1fr; }
+    .authyo-gs-body { padding: 18px 16px 14px; }
+}
+@media (max-width: 480px) {
+    .authyo-gs-provider-grid { grid-template-columns: repeat(2, 1fr); }
+    .authyo-gs-progress { padding: 12px 14px 10px; }
+    .authyo-gs-progress-dot { width: 28px; height: 28px; font-size: 11px; }
+    .authyo-gs-progress-line { width: 16px; }
+}

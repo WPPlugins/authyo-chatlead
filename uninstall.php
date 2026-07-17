@@ -47,6 +47,41 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
         'authyo_chatlead_bot_msg_bg',
         'authyo_chatlead_bot_msg_color',
         'authyo_chatlead_bot_mode',
+        // AI Chatbot options
+        'authyo_ai_chat_mode',
+        'authyo_ai_provider',
+        'authyo_ai_api_key',
+        'authyo_ai_model',
+        'authyo_ai_enable_widget',
+        'authyo_ai_widget_title',
+        'authyo_ai_welcome_message',
+        'authyo_ai_placeholder',
+        'authyo_ai_max_tokens',
+        'authyo_ai_temperature',
+        'authyo_ai_system_instructions',
+        'authyo_ai_fallback_action',
+        'authyo_ai_fallback_message',
+        'authyo_ai_hide_branding',
+        'authyo_ai_suggested_questions',
+        'authyo_ai_cache_ttl',
+        'authyo_ai_webhook_url',
+        'authyo_ai_business_hours_enabled',
+        'authyo_ai_offline_message',
+        'authyo_ai_business_schedule',
+        'authyo_ai_url_refresh_interval',
+        'authyo_ai_proactive_triggers',
+        'authyo_ai_dark_mode',
+        'authyo_ai_widget_position',
+        'authyo_ai_prune_days',
+        'authyo_ai_multilang_enabled',
+        'authyo_ai_fulltext_indexed',
+        'authyo_ai_wizard_completed',
+        'authyo_ai_woo_auto_sync',
+        'authyo_ai_woo_fields',
+        'authyo_ai_form_source',
+        'authyo_ai_form_id',
+        'authyo_ai_form_field_config',
+        // Legacy options
         'cla_app_id',
         'cla_client_id',
         'cla_client_secret',
@@ -66,6 +101,19 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
     $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_chatlead_leads");
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
     $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}cla_leads");
+    // AI Chatbot tables
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_knowledge_base");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_conversations");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_fallback_questions");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_response_cache");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_parameters");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_usage_log");
 
     // Initialize the WordPress Filesystem, if it's not already.
     global $wp_filesystem;
@@ -103,5 +151,19 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
     // Clear any transients
     delete_transient('authyo_chatlead_country_list');
     delete_transient('cla_country_list');
+
+    // Clean up rate-limit transients (pattern: authyo_rl_*)
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_authyo_rl_%' OR option_name LIKE '_transient_timeout_authyo_rl_%'" );
+
+    // Clean up cache-related transients
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_authyo_ai_%' OR option_name LIKE '_transient_timeout_authyo_ai_%'" );
+
+    // Clear auto-prune cron
+    $prune_timestamp = wp_next_scheduled('authyo_ai_daily_prune');
+    if ($prune_timestamp) {
+        wp_unschedule_event($prune_timestamp, 'authyo_ai_daily_prune');
+    }
 })();
 

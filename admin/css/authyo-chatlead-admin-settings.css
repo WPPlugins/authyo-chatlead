@@ -1,13 +1,14 @@
 /* ===== Modern Admin Dashboard ===== */
+/* Scoped to plugin pages only via .authyo-admin-wrap */
 
-.wrap {
+.authyo-admin-wrap.wrap {
     max-width: 100% !important;
     width: auto !important;
     box-sizing: border-box;
     overflow-x: hidden;
 }
 
-.wrap > h2 {
+.authyo-admin-wrap.wrap > h2 {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -17,12 +18,12 @@
     color: #1a1a1a;
 }
 
-.wrap > h2::before {
+.authyo-admin-wrap.wrap > h2::before {
     content: "🤖";
     font-size: 28px;
 }
 
-.wrap h3 {
+.authyo-admin-wrap.wrap h3 {
     font-size: 18px;
     font-weight: 600;
     color: #1a1a1a;
@@ -33,14 +34,14 @@
 }
 
 /* Settings Form Layout */
-.wrap form {
+.authyo-admin-wrap.wrap form {
     max-width: 100% !important;
     width: auto !important;
     box-sizing: border-box;
     overflow-x: hidden;
 }
 
-.wrap form .table-wrap {
+.authyo-admin-wrap.wrap form .table-wrap {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 30px;
@@ -49,13 +50,13 @@
 
 /* Responsive - single column on smaller screens */
 @media (max-width: 1200px) {
-    .wrap form .table-wrap {
+    .authyo-admin-wrap.wrap form .table-wrap {
         grid-template-columns: 1fr;
     }
 }
 
 /* Modern Table/Card Styling */
-.form-table {
+.authyo-admin-wrap .form-table {
     background: #ffffff;
     border: 1px solid #e0e0e0;
     border-radius: 8px;
@@ -67,15 +68,15 @@
     box-sizing: border-box !important;
 }
 
-.form-table tbody {
+.authyo-admin-wrap .form-table tbody {
     display: contents !important;
 }
 
-.form-table:hover {
+.authyo-admin-wrap .form-table:hover {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
-.form-table th {
+.authyo-admin-wrap .form-table th {
     padding: 0;
     font-weight: 600;
     color: #1a1a1a;
@@ -242,7 +243,7 @@
 }
 
 /* Buttons */
-.button {
+.authyo-admin-wrap .button {
     padding: 8px 16px;
     border-radius: 6px;
     font-size: 13px;
@@ -253,17 +254,17 @@
     text-decoration: none;
 }
 
-.button-primary {
+.authyo-admin-wrap .button-primary {
     background-color: #0073aa;
     color: white;
 }
 
-.button-primary:hover {
+.authyo-admin-wrap .button-primary:hover {
     background-color: #005a87;
     box-shadow: 0 2px 8px rgba(0, 115, 170, 0.3);
 }
 
-.button-secondary {
+.authyo-admin-wrap .button-secondary {
     background-color: #f0f0f0;
     color: #1a1a1a;
     border: 1px solid #ddd;

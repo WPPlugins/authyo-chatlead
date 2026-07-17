@@ -43,6 +43,7 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
             'country' => __('Country', 'authyo-chatlead'),
             'phone' => __('Phone', 'authyo-chatlead'),
             'message' => __('Message', 'authyo-chatlead'),
+            'lead_status' => __('Status', 'authyo-chatlead'),
             'date' => __('Date', 'authyo-chatlead'),
         );
     }
@@ -55,6 +56,7 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
         return array(
             'name' => array('name', false),
             'email' => array('email', false),
+            'lead_status' => array('lead_status', false),
             'date' => array('created_at', true), // Default sort
         );
     }
@@ -62,6 +64,18 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
     /**
      * Column default
      */
+    /**
+     * Lead status labels and colors.
+     */
+    public static function get_status_config()
+    {
+        return array(
+            'new'       => array( 'label' => __( 'New', 'authyo-chatlead' ),       'color' => '#0073aa', 'bg' => '#e8f4fa' ),
+            'read'      => array( 'label' => __( 'Read', 'authyo-chatlead' ),      'color' => '#996800', 'bg' => '#fff3cd' ),
+            'connected' => array( 'label' => __( 'Connected', 'authyo-chatlead' ), 'color' => '#00a32a', 'bg' => '#e6f7e9' ),
+        );
+    }
+
     public function column_default($item, $column_name)
     {
         switch ($column_name) {
@@ -84,6 +98,45 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
     {
         /* translators: %d: lead ID */
         return sprintf('<input type="checkbox" name="lead_ids[]" value="%1$d" aria-label="%2$s" />', $item['id'], esc_attr(sprintf(__('Select lead %d', 'authyo-chatlead'), $item['id'])));
+    }
+
+    /**
+     * Column lead_status — render a colored badge.
+     */
+    public function column_lead_status($item)
+    {
+        $status  = isset( $item['lead_status'] ) && ! empty( $item['lead_status'] ) ? $item['lead_status'] : 'new';
+        $configs = self::get_status_config();
+        $cfg     = isset( $configs[ $status ] ) ? $configs[ $status ] : $configs['new'];
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : '';
+
+        // Build status-change links (show only the statuses that differ from current)
+        $status_actions = array();
+        foreach ( $configs as $key => $c ) {
+            if ( $key === $status ) {
+                continue;
+            }
+            $status_actions[ 'mark_' . $key ] = sprintf(
+                '<a href="?page=%s&action=mark_status&lead_id=%d&new_status=%s&_wpnonce=%s">%s</a>',
+                esc_attr( $page ),
+                $item['id'],
+                esc_attr( $key ),
+                wp_create_nonce( 'mark_status_' . $item['id'] ),
+                /* translators: %s: status label */
+                esc_html( sprintf( __( 'Mark %s', 'authyo-chatlead' ), $c['label'] ) )
+            );
+        }
+
+        $badge = sprintf(
+            '<span class="authyo-lead-status-badge" style="background:%s;color:%s;">%s</span>',
+            esc_attr( $cfg['bg'] ),
+            esc_attr( $cfg['color'] ),
+            esc_html( $cfg['label'] )
+        );
+
+        return $badge . $this->row_actions( $status_actions );
     }
 
     /**
@@ -146,7 +199,10 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
     public function get_bulk_actions()
     {
         return array(
-            'delete' => __('Delete', 'authyo-chatlead')
+            'mark_read'      => __('Mark as Read', 'authyo-chatlead'),
+            'mark_connected' => __('Mark as Connected', 'authyo-chatlead'),
+            'mark_new'       => __('Mark as New', 'authyo-chatlead'),
+            'delete'         => __('Delete', 'authyo-chatlead'),
         );
     }
 
@@ -157,9 +213,27 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
     {
         global $wpdb;
         $table_name = $wpdb->prefix . 'authyo_chatlead_leads';
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $page = isset($_GET['page']) ? sanitize_text_field(wp_unslash($_GET['page'])) : 'authyo-chatlead-leads';
+        $allowed_statuses = array( 'new', 'read', 'connected' );
 
-        // Delete single lead
-        if ('delete' === $this->current_action()) {
+        // Single lead: mark status
+        if ('mark_status' === $this->current_action()) {
+            $lead_id    = isset($_GET['lead_id']) ? absint($_GET['lead_id']) : 0;
+            $new_status = isset($_GET['new_status']) ? sanitize_text_field(wp_unslash($_GET['new_status'])) : '';
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $nonce = isset($_GET['_wpnonce']) ? sanitize_text_field(wp_unslash($_GET['_wpnonce'])) : '';
+
+            if ($lead_id && in_array($new_status, $allowed_statuses, true) && wp_verify_nonce($nonce, 'mark_status_' . $lead_id)) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->update($table_name, array('lead_status' => $new_status), array('id' => $lead_id), array('%s'), array('%d'));
+                wp_safe_redirect(admin_url('admin.php?page=' . $page . '&status_updated=1'));
+                exit;
+            }
+        }
+
+        // Single lead: delete
+        if ('delete' === $this->current_action() && !isset($_REQUEST['lead_ids'])) {
             $lead_id = isset($_GET['lead_id']) ? absint($_GET['lead_id']) : 0;
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended
             $nonce = isset($_GET['_wpnonce']) ? sanitize_text_field(wp_unslash($_GET['_wpnonce'])) : '';
@@ -167,23 +241,37 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
             if ($lead_id && wp_verify_nonce($nonce, 'delete_lead_' . $lead_id)) {
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->delete($table_name, array('id' => $lead_id), array('%d'));
-                wp_safe_redirect(admin_url('admin.php?page=authyo-chatlead-leads&deleted=1'));
+                wp_safe_redirect(admin_url('admin.php?page=' . $page . '&deleted=1'));
                 exit;
             }
         }
 
-        // Bulk delete
-        if ('delete' === $this->current_action() && isset($_REQUEST['lead_ids'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-            if (isset($_REQUEST['_wpnonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'])), 'bulk-leads')) {
-                $lead_ids = array_map('absint', wp_unslash($_REQUEST['lead_ids']));
-                foreach ($lead_ids as $lead_id) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->delete($table_name, array('id' => $lead_id), array('%d'));
-                }
+        // Bulk actions (require lead_ids + nonce)
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+        if (isset($_REQUEST['lead_ids']) && isset($_REQUEST['_wpnonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_REQUEST['_wpnonce'])), 'bulk-leads')) {
+            $action   = $this->current_action();
+            $lead_ids = array_map('absint', wp_unslash($_REQUEST['lead_ids']));
 
-                wp_safe_redirect(admin_url('admin.php?page=authyo-chatlead-leads&deleted=' . count($lead_ids)));
+            if ('delete' === $action) {
+                foreach ($lead_ids as $lid) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $wpdb->delete($table_name, array('id' => $lid), array('%d'));
+                }
+                wp_safe_redirect(admin_url('admin.php?page=' . $page . '&deleted=' . count($lead_ids)));
                 exit;
+            }
+
+            // Bulk mark status (mark_read, mark_connected, mark_new)
+            if (strpos($action, 'mark_') === 0) {
+                $new_status = str_replace('mark_', '', $action);
+                if (in_array($new_status, $allowed_statuses, true)) {
+                    foreach ($lead_ids as $lid) {
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                        $wpdb->update($table_name, array('lead_status' => $new_status), array('id' => $lid), array('%s'), array('%d'));
+                    }
+                    wp_safe_redirect(admin_url('admin.php?page=' . $page . '&status_updated=' . count($lead_ids)));
+                    exit;
+                }
             }
         }
     }
@@ -270,6 +358,19 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
             }
         }
 
+        // Lead status filter
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        if (isset($_GET['lead_status']) && !empty($_GET['lead_status'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $lead_status_filter = sanitize_text_field(wp_unslash($_GET['lead_status']));
+            $valid_statuses = array('new', 'read', 'connected');
+            if (in_array($lead_status_filter, $valid_statuses, true)) {
+                $where[] = 'lead_status = %s';
+                $params[] = $lead_status_filter;
+                $cache_args['lead_status'] = $lead_status_filter;
+            }
+        }
+
         // Build WHERE clause
         $where_sql = implode(' AND ', $where);
 
@@ -277,7 +378,7 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $orderby = isset($_GET['orderby']) ? sanitize_sql_orderby(wp_unslash($_GET['orderby'])) : 'created_at';
         // Validate orderby against allow-list
-        $allowed_sort_columns = array('name', 'email', 'created_at');
+        $allowed_sort_columns = array('name', 'email', 'lead_status', 'created_at');
         if (!in_array($orderby, $allowed_sort_columns, true)) {
             $orderby = 'created_at';
         }
@@ -337,9 +438,20 @@ class Authyo_ChatLead_Leads_List extends WP_List_Table
         $date_to = isset($_GET['date_to']) ? sanitize_text_field(wp_unslash($_GET['date_to'])) : '';
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $verification = isset($_GET['verification']) ? sanitize_text_field(wp_unslash($_GET['verification'])) : '';
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $status_filter = isset($_GET['lead_status']) ? sanitize_text_field(wp_unslash($_GET['lead_status'])) : '';
 
         ?>
         <div class="alignleft actions">
+            <select name="lead_status">
+                <option value=""><?php esc_html_e('All Statuses', 'authyo-chatlead'); ?></option>
+                <?php foreach ( self::get_status_config() as $key => $cfg ) : ?>
+                <option value="<?php echo esc_attr($key); ?>" <?php selected($status_filter, $key); ?>>
+                    <?php echo esc_html($cfg['label']); ?>
+                </option>
+                <?php endforeach; ?>
+            </select>
+
             <label for="authyo-chatlead-date-from" class="screen-reader-text"><?php esc_html_e('From date', 'authyo-chatlead'); ?></label>
             <input type="date" id="authyo-chatlead-date-from" name="date_from" value="<?php echo esc_attr($date_from); ?>"
                 placeholder="<?php esc_attr_e('From', 'authyo-chatlead'); ?>">

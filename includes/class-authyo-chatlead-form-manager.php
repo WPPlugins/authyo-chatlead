@@ -51,7 +51,7 @@ class Authyo_ChatLead_Form_Manager
          */
         $nonce = $request->get_header('X-WP-Nonce');
         if (!$nonce || !wp_verify_nonce($nonce, 'wp_rest')) {
-            return new WP_Error('rest_forbidden', 'Forbidden: Nonce verification failed.', array('status' => 403));
+            return new WP_Error('rest_forbidden', __('Forbidden: Nonce verification failed.', 'authyo-chatlead'), array('status' => 403));
         }
 
         return true;

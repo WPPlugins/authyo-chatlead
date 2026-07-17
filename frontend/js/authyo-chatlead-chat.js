@@ -30,7 +30,7 @@
         patterns: {
             email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
             phone: /^\d+$/,
-            name: /^[a-zA-Z\s'-]{2,}$/
+            name: /^.{2,}$/   // Accept any 2+ character name (international friendly)
         },
 
         init: function () {
@@ -1011,8 +1011,9 @@
         },
 
         // Check if API credentials are configured (App ID, Client ID, Client Secret)
+        // Note: wp_localize_script converts booleans to strings ("1" / ""), so use truthy check
         isApiConfigured: function () {
-            return authyoChatLeadParams.apiConfigured === true;
+            return !!authyoChatLeadParams.apiConfigured;
         },
 
         // ===== FEATURE 2: Emotion System =====
@@ -1531,8 +1532,8 @@
             this.addMessage(field.bot_message || authyoChatLeadParams.i18n.ask_name, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="text" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
-                           aria-label="Your name" ${field.required ? 'required' : ''}>
+                    <input type="text" id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                           aria-label="${escAttr(field.label || 'Your name')}" ${field.required ? 'required' : ''}>
                     <button type="submit" aria-label="Send name">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
@@ -1551,8 +1552,8 @@
             this.addMessage(field.bot_message || authyoChatLeadParams.i18n.ask_email, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="email" id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
-                           aria-label="Your email" ${field.required ? 'required' : ''}>
+                    <input type="email" id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                           aria-label="${escAttr(field.label || 'Your email')}" ${field.required ? 'required' : ''}>
                     <button type="submit" aria-label="Send email">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
@@ -1614,8 +1615,7 @@
                 error: (xhr) => {
                     this.setLoading(false);
                     this.stopProcessing();
-                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoChatLeadParams.i18n.error_sending_otp;
-                    this.addMessage(errorMsg, 'bot');
+                    this.showError(authyoChatLeadParams.i18n.error_sending_otp);
                     this.addRetryButton(() => this.sendEmailOtp(email));
                 }
             });
@@ -1816,9 +1816,9 @@
             const btnLabel = willVerify ? authyoChatLeadParams.i18n.send_otp : authyoChatLeadParams.i18n.next;
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="tel" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
-                           aria-label="Phone number" required>
-                    <button type="submit" aria-label="${btnLabel}">${btnLabel}</button>
+                    <input type="tel" id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                           aria-label="${escAttr(field.label || 'Phone number')}" required>
+                    <button type="submit" aria-label="${escAttr(btnLabel)}">${btnLabel}</button>
                 </form>
             `, (phone) => {
                 if (!this.patterns.phone.test(phone)) {
@@ -1899,8 +1899,7 @@
                 error: (xhr) => {
                     this.setLoading(false);
                     this.stopProcessing();
-                    const errorMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoChatLeadParams.i18n.error_sending_otp;
-                    this.addMessage(errorMsg, 'bot');
+                    this.showError(authyoChatLeadParams.i18n.error_sending_otp);
                     this.addRetryButton(() => this.sendPhoneOtp(phone));
                 }
             });
@@ -1910,8 +1909,8 @@
             this.addMessage(field.bot_message || field.label || authyoChatLeadParams.i18n.how_can_help, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <textarea id="authyo-chatlead-input-val" placeholder="${field.placeholder}" 
-                               aria-label="Your message" rows="2" ${field.required ? 'required' : ''}></textarea>
+                    <textarea id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                               aria-label="${escAttr(field.label || 'Your message')}" rows="2" ${field.required ? 'required' : ''}></textarea>
                     <button type="submit" aria-label="Send message">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
@@ -1926,8 +1925,8 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="number" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
-                           aria-label="${field.label}" ${field.required ? 'required' : ''}>
+                    <input type="number" id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                           aria-label="${escAttr(field.label)}" ${field.required ? 'required' : ''}>
                     <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
@@ -1943,8 +1942,8 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <textarea id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
-                               aria-label="${field.label}" rows="2" ${field.required ? 'required' : ''}></textarea>
+                    <textarea id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                               aria-label="${escAttr(field.label)}" rows="2" ${field.required ? 'required' : ''}></textarea>
                     <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {
@@ -1960,8 +1959,8 @@
             this.addMessage(field.bot_message || field.label, 'bot');
             this.renderInput(`
                 <form style="display:flex; width:100%; gap:5px;">
-                    <input type="text" id="authyo-chatlead-input-val" placeholder="${field.placeholder}"
-                           aria-label="${field.label}" ${field.required ? 'required' : ''}>
+                    <input type="text" id="authyo-chatlead-input-val" placeholder="${escAttr(field.placeholder)}"
+                           aria-label="${escAttr(field.label)}" ${field.required ? 'required' : ''}>
                     <button type="submit" aria-label="Send">${authyoChatLeadParams.i18n.send}</button>
                 </form>
             `, (val) => {

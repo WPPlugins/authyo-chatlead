@@ -92,8 +92,9 @@ class Authyo_ChatLead_Rest_Controller
         // IP-bound token (stronger security)
         $token_key_ip = 'authyo_verified_' . $type . '_' . md5($ip . $identifier);
         set_transient($token_key_ip, 1, 10 * MINUTE_IN_SECONDS);
-        // Identifier-only token (fallback for IP changes)
-        $token_key = 'authyo_verified_' . $type . '_' . md5($identifier);
+        // IP-and-identifier token (fallback for IP changes, but scoped to same IP prefix)
+        $ip_prefix = implode('.', array_slice(explode('.', $ip), 0, 3));
+        $token_key = 'authyo_verified_' . $type . '_' . md5($ip_prefix . $identifier);
         set_transient($token_key, 1, 10 * MINUTE_IN_SECONDS);
     }
 
@@ -109,8 +110,9 @@ class Authyo_ChatLead_Rest_Controller
         if (get_transient($token_key_ip)) {
             return true;
         }
-        // Fallback: identifier-only token (handles IP changes on mobile)
-        $token_key = 'authyo_verified_' . $type . '_' . md5($identifier);
+        // Fallback: IP-prefix-and-identifier token (handles IP changes within same subnet)
+        $ip_prefix = implode('.', array_slice(explode('.', $ip), 0, 3));
+        $token_key = 'authyo_verified_' . $type . '_' . md5($ip_prefix . $identifier);
         return (bool) get_transient($token_key);
     }
 
@@ -135,6 +137,12 @@ class Authyo_ChatLead_Rest_Controller
             return $response; // Propagate error
         }
 
+        // Check if Authyo API returned an error response
+        if (isset($response['success']) && $response['success'] === false) {
+            $msg = isset($response['message']) ? $response['message'] : __('Failed to send OTP.', 'authyo-chatlead');
+            return rest_ensure_response(array('success' => false, 'message' => $msg));
+        }
+
         // Robust maskId extraction: Try nested results, then data, then top-level
         $maskId = null;
         if (isset($response['data']['results'][0]['maskId'])) {
@@ -157,6 +165,11 @@ class Authyo_ChatLead_Rest_Controller
      */
     public function verify_email_otp($request)
     {
+        $rate_check = $this->check_rate_limit('verify_otp', 10, 10);
+        if (is_wp_error($rate_check)) {
+            return $rate_check;
+        }
+
         $email = sanitize_email($request->get_param('email'));
         $otp = sanitize_text_field($request->get_param('otp'));
         $maskId = sanitize_text_field($request->get_param('maskId'));
@@ -216,6 +229,12 @@ class Authyo_ChatLead_Rest_Controller
             return $response;
         }
 
+        // Check if Authyo API returned an error response
+        if (isset($response['success']) && $response['success'] === false) {
+            $msg = isset($response['message']) ? $response['message'] : __('Failed to send OTP.', 'authyo-chatlead');
+            return rest_ensure_response(array('success' => false, 'message' => $msg));
+        }
+
         // Robust maskId extraction: Try nested results, then data, then top-level
         $maskId = null;
         if (isset($response['data']['results'][0]['maskId'])) {
@@ -238,6 +257,11 @@ class Authyo_ChatLead_Rest_Controller
      */
     public function verify_phone_otp($request)
     {
+        $rate_check = $this->check_rate_limit('verify_otp', 10, 10);
+        if (is_wp_error($rate_check)) {
+            return $rate_check;
+        }
+
         $phone = sanitize_text_field($request->get_param('phone'));
         $country_code = sanitize_text_field($request->get_param('country_code'));
         $otp = sanitize_text_field($request->get_param('otp'));
@@ -274,6 +298,11 @@ class Authyo_ChatLead_Rest_Controller
      */
     public function submit_lead($request)
     {
+        $rate_check = $this->check_rate_limit('submit_lead', 5, 10);
+        if (is_wp_error($rate_check)) {
+            return $rate_check;
+        }
+
         global $wpdb;
 
         // Anti-spam Honeypot Check
@@ -358,6 +387,12 @@ class Authyo_ChatLead_Rest_Controller
         // Send email notification if enabled
         $this->maybe_send_email_notification($data);
 
+        // Send webhook notification if configured
+        if ( class_exists( 'Authyo_AI_Webhook' ) ) {
+            $webhook = new Authyo_AI_Webhook();
+            $webhook->send( array_merge( $data, array( 'lead_id' => $lead_id ) ) );
+        }
+
         return rest_ensure_response(array('success' => true, 'lead_id' => $lead_id));
     }
 
@@ -425,7 +460,8 @@ class Authyo_ChatLead_Rest_Controller
         }
 
         $body .= "\n---\n";
-        $body .= sprintf( __('Submitted on %s via %s', 'authyo-chatlead'), $data['created_at'], $site_name );
+        /* translators: 1: submission date, 2: site name */
+        $body .= sprintf( __( 'Submitted on %1$s via %2$s', 'authyo-chatlead' ), $data['created_at'], $site_name );
 
         $headers = array(
             'From: ' . $site_name . ' <' . $from_email . '>',

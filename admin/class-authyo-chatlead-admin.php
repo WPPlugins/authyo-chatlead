@@ -55,15 +55,8 @@ class Authyo_ChatLead_Admin
      */
     public function add_plugin_admin_menu()
     {
-        add_menu_page(
-            'Authyo ChatLead Settings',
-            'Authyo ChatLead',
-            'manage_options',
-            $this->plugin_name,
-            array($this, 'display_settings_page'),
-            'dashicons-format-chat',
-            26
-        );
+        // Top-level menu is registered by Authyo_Admin_Pages::register_menu()
+        // Only register submenus here for backward compatibility (hidden from menu by cleanup_old_menus)
 
         add_submenu_page(
             $this->plugin_name,
@@ -163,6 +156,11 @@ class Authyo_ChatLead_Admin
     {
         if (empty($input)) {
             return get_option('authyo_chatlead_client_secret');
+        }
+        // Skip if already encrypted (base64 string containing :: separator)
+        $decoded = base64_decode($input, true);
+        if ($decoded !== false && strpos($decoded, '::') !== false) {
+            return $input;
         }
         return $this->encrypt(trim($input));
     }
@@ -269,7 +267,7 @@ class Authyo_ChatLead_Admin
     public function display_settings_page()
     {
         ?>
-        <div class="wrap">
+        <div class="wrap authyo-admin-wrap">
             <h2><?php esc_html_e('Authyo ChatLead Settings', 'authyo-chatlead'); ?></h2>
             <form method="post" action="options.php">
                 <?php settings_fields($this->plugin_name); ?>
@@ -473,7 +471,7 @@ class Authyo_ChatLead_Admin
                             class="button button-secondary">🔄 <?php esc_html_e('Refresh Country List', 'authyo-chatlead'); ?></a>
                     </p>
                     <p class="description" style="color: #666; font-size: 12px; margin-top: 15px;">
-                        🤖 <strong>Authyo ChatLead v<?php echo esc_html(AUTHYO_CHATLEAD_VERSION); ?></strong> • <a href="https://authyo.io" target="_blank">Learn more</a>
+                        🤖 <strong>Authyo ChatLead v<?php echo esc_html(AUTHYO_CHATLEAD_VERSION); ?></strong> • <a href="https://authyo.io" target="_blank" rel="noopener"><?php esc_html_e('Learn more', 'authyo-chatlead'); ?></a>
                     </p>
                 </div>
             </form>
@@ -540,7 +538,7 @@ class Authyo_ChatLead_Admin
     /**
      * Render the leads page.
      */
-    public function display_leads_page()
+    public function display_leads_page( $embedded = false )
     {
         require_once plugin_dir_path(__FILE__) . 'class-authyo-chatlead-leads-list.php';
 
@@ -560,8 +558,10 @@ class Authyo_ChatLead_Admin
         $leads_table->prepare_items();
 
         ?>
-        <div class="wrap">
+        <?php if ( ! $embedded ) : ?>
+        <div class="wrap authyo-admin-wrap">
             <h1 class="wp-heading-inline"><?php esc_html_e('Authyo ChatLead Leads', 'authyo-chatlead'); ?></h1>
+        <?php endif; ?>
 
             <hr class="wp-heading-inline">
 
@@ -586,7 +586,9 @@ class Authyo_ChatLead_Admin
                 $leads_table->display();
                 ?>
             </form>
+        <?php if ( ! $embedded ) : ?>
         </div>
+        <?php endif; ?>
         <?php
     }
 
@@ -604,9 +606,9 @@ class Authyo_ChatLead_Admin
         }
 
         ?>
-        <div class="wrap">
+        <div class="wrap authyo-admin-wrap">
             <h1><?php esc_html_e('Lead Details', 'authyo-chatlead'); ?></h1>
-            <a href="<?php echo esc_url(admin_url('admin.php?page=authyo-chatlead-leads')); ?>" class="page-title-action">
+            <a href="<?php echo esc_url(admin_url('admin.php?page=authyo-chatlead-leads-chats')); ?>" class="page-title-action">
                 <?php esc_html_e('← Back to Leads', 'authyo-chatlead'); ?>
             </a>
 

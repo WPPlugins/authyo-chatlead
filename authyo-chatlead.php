@@ -14,12 +14,14 @@
  * Plugin Name:       Authyo ChatLead - Chatbot Lead Capture
  * Plugin URI:        https://authyo.io
  * Description:       Capture and verify leads with Authyo OTP APIs. Securely store and manage leads within WordPress.
- * Version:           1.0.4
+ * Version:           1.0.5
  * Author:            Authyo
  * License:           GPL-2.0+
  * License URI:       http://www.gnu.org/licenses/gpl-2.0.txt
  * Text Domain:       authyo-chatlead
  * Domain Path:       /languages
+ * Requires at least: 5.0
+ * Requires PHP:      5.6
  */
 
 // If this file is called directly, abort.
@@ -30,7 +32,7 @@ if (!defined('ABSPATH')) {
 /**
  * Currently plugin version.
  */
-define('AUTHYO_CHATLEAD_VERSION', '1.0.4');
+define('AUTHYO_CHATLEAD_VERSION', '1.0.5');
 define('AUTHYO_CHATLEAD_PATH', plugin_dir_path(__FILE__));
 define('AUTHYO_CHATLEAD_URL', plugin_dir_url(__FILE__));
 

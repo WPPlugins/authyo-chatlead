@@ -68,6 +68,10 @@ class Authyo_ChatLead
         $this->set_locale();
         $this->define_admin_hooks();
         $this->define_public_hooks();
+        $this->define_ai_chatbot_hooks();
+        $this->define_module_hooks();
+        $this->define_admin_page_hooks();
+        $this->define_privacy_hooks();
     }
 
     /**
@@ -121,6 +125,31 @@ class Authyo_ChatLead
          */
         require_once plugin_dir_path(dirname(__FILE__)) . 'includes/class-authyo-chatlead-customizer.php';
 
+        /**
+         * The AI Chatbot module.
+         */
+        require_once plugin_dir_path(dirname(__FILE__)) . 'includes/ai-chatbot/class-authyo-ai-chatbot.php';
+
+        /**
+         * The Module Loader (dark mode, widget position, auto-prune, fulltext, multilang).
+         */
+        require_once plugin_dir_path(dirname(__FILE__)) . 'includes/modules/class-authyo-module-loader.php';
+
+        /**
+         * The unified admin pages (reorganized menu structure).
+         */
+        require_once plugin_dir_path(dirname(__FILE__)) . 'admin/class-authyo-admin-pages.php';
+
+        /**
+         * CSV Export for leads.
+         */
+        require_once plugin_dir_path(dirname(__FILE__)) . 'includes/class-authyo-chatlead-csv-export.php';
+
+        /**
+         * GDPR Privacy support (personal data export/erasure).
+         */
+        require_once plugin_dir_path(dirname(__FILE__)) . 'includes/class-authyo-chatlead-privacy.php';
+
 
         $this->loader = new Authyo_ChatLead_Loader();
 
@@ -140,15 +169,17 @@ class Authyo_ChatLead
     /**
      * Load the plugin text domain for translation.
      *
+     * As of WordPress 4.6, WordPress automatically loads translations for plugins
+     * hosted on WordPress.org from the language packs directory. The explicit
+     * load_plugin_textdomain() call is no longer required and has been removed
+     * to avoid Plugin Check warnings.
+     *
      * @since    1.0.4
      */
     public function load_textdomain()
     {
-        load_plugin_textdomain(
-            'authyo-chatlead',
-            false,
-            dirname(plugin_basename(AUTHYO_CHATLEAD_PATH)) . '/languages/'
-        );
+        // WordPress handles plugin translation loading automatically since WP 4.6.
+        // No explicit load_plugin_textdomain() call is needed for WordPress.org hosted plugins.
     }
 
     /**
@@ -189,18 +220,29 @@ class Authyo_ChatLead
     {
         $plugin_public = new Authyo_ChatLead_Public($this->get_plugin_name(), $this->get_version());
 
-        // Only enqueue frontend assets when widget is globally enabled
-        // Shortcode pages handle their own enqueue via render_shortcode()
-        if (get_option('authyo_chatlead_enable_widget', false)) {
+        // Determine chat mode: unified/ai_only modes use the AI module's widget.
+        // In lead_only mode, use the old widget ONLY if form source is builtin.
+        // If CF7/WPForms is selected, always use the unified widget (which handles external forms).
+        $chat_mode = Authyo_AI_Chatbot::get_chat_mode();
+        $form_source = get_option('authyo_ai_form_source', 'builtin');
+        $load_lead_widget = ($chat_mode === 'lead_only' && $form_source === 'builtin');
+
+        // Single source of truth: authyo_ai_enable_widget controls widget visibility for ALL modes
+        $widget_enabled = get_option('authyo_ai_enable_widget', false);
+
+        // Only enqueue lead capture frontend assets when in lead_only mode AND widget is enabled
+        if ($load_lead_widget && $widget_enabled) {
             $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_styles');
             $this->loader->add_action('wp_enqueue_scripts', $plugin_public, 'enqueue_scripts');
         }
 
-        // Register shortcodes
+        // Register lead capture shortcodes (always available for backward compatibility)
         $this->loader->add_action('init', $plugin_public, 'register_shortcodes');
 
-        // Initialize widget if enabled
-        $this->loader->add_action('init', $plugin_public, 'init_widget');
+        // Initialize lead capture widget only in lead_only mode AND widget enabled
+        if ($load_lead_widget && $widget_enabled) {
+            $this->loader->add_action('init', $plugin_public, 'init_widget');
+        }
 
         // Hook for country list refresh
         $country_loader = new Authyo_ChatLead_Country_Loader();
@@ -209,6 +251,8 @@ class Authyo_ChatLead
         // Admin hook for manual refresh (ajax or post)
         if (is_admin()) {
             $this->loader->add_action('admin_post_authyo_chatlead_refresh_countries', $country_loader, 'manual_refresh');
+            // CSV Export action
+            $this->loader->add_action('admin_post_authyo_chatlead_export_leads', new Authyo_ChatLead_CSV_Export(), 'export');
         }
 
         // Helper to register REST routes
@@ -220,6 +264,64 @@ class Authyo_ChatLead
         $this->loader->add_action('rest_api_init', $form_manager, 'register_routes');
 
 
+    }
+
+    /**
+     * Register all hooks for the AI Chatbot module.
+     *
+     * @since    1.1.0
+     * @access   private
+     */
+    private function define_ai_chatbot_hooks()
+    {
+        $ai_chatbot = new Authyo_AI_Chatbot($this->get_plugin_name(), $this->get_version());
+        $ai_chatbot->init($this->loader);
+    }
+
+    /**
+     * Register all hooks for feature modules (dark mode, position, auto-prune, etc.).
+     *
+     * @since    1.0.5
+     * @access   private
+     */
+    private function define_module_hooks()
+    {
+        $modules = new Authyo_Module_Loader($this->get_plugin_name(), $this->get_version());
+        $modules->init($this->loader);
+    }
+
+    /**
+     * Register the unified admin page structure.
+     *
+     * @since    1.0.5
+     * @access   private
+     */
+    private function define_admin_page_hooks()
+    {
+        $admin_pages = new Authyo_Admin_Pages($this->get_plugin_name(), $this->get_version());
+
+        // Register new menu at priority 20 (after the old menus at default 10)
+        $this->loader->add_action('admin_menu', $admin_pages, 'register_menu', 5);
+        // Remove old submenu items at priority 999 (after everything has registered)
+        $this->loader->add_action('admin_menu', $admin_pages, 'cleanup_old_menus', 999);
+        // Enqueue assets for new pages
+        $this->loader->add_action('admin_enqueue_scripts', $admin_pages, 'enqueue_assets');
+        // AJAX handler for dashboard popup saves
+        $this->loader->add_action('wp_ajax_authyo_dashboard_save', $admin_pages, 'ajax_dashboard_save');
+        // Process lead actions (status/delete) early, before output
+        $this->loader->add_action('admin_init', $admin_pages, 'process_lead_actions');
+    }
+
+    /**
+     * Register GDPR privacy hooks.
+     *
+     * @since    1.0.6
+     * @access   private
+     */
+    private function define_privacy_hooks()
+    {
+        $privacy = new Authyo_ChatLead_Privacy();
+        $privacy->init();
     }
 
     /**

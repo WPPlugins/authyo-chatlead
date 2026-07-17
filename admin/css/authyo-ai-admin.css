@@ -1,0 +1,664 @@
+/* AI Chatbot Admin Settings */
+
+.authyo-ai-settings-wrap {
+    max-width: 900px;
+}
+
+.authyo-ai-section {
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-radius: 4px;
+    padding: 20px 25px;
+    margin-bottom: 20px;
+}
+
+.authyo-ai-section h2 {
+    margin-top: 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #f0f0f1;
+    font-size: 1.2em;
+}
+
+.authyo-ai-key-set {
+    color: #00a32a;
+    font-weight: 600;
+}
+
+.authyo-ai-mode-option {
+    display: block;
+    margin-bottom: 4px;
+}
+
+.authyo-ai-mode-badge {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 3px;
+    font-weight: 600;
+    vertical-align: middle;
+    margin-left: 6px;
+}
+
+.authyo-ai-mode-badge-recommended {
+    background: #d4edda;
+    color: #155724;
+}
+
+.authyo-ai-footer {
+    margin-top: 30px;
+    padding-top: 15px;
+    border-top: 1px solid #f0f0f1;
+}
+
+.authyo-ai-footer code {
+    background: #f0f0f1;
+    padding: 3px 8px;
+    border-radius: 3px;
+    font-size: 13px;
+}
+
+/* ===== Configuration Status Dashboard ===== */
+
+.authyo-ai-dashboard {
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-radius: 6px;
+    padding: 20px 25px;
+    margin-bottom: 24px;
+    border-left: 4px solid #ccd0d4;
+}
+
+.authyo-ai-dashboard.ready {
+    border-left-color: #00a32a;
+}
+
+.authyo-ai-dashboard.not-ready {
+    border-left-color: #dba617;
+}
+
+.authyo-ai-dashboard-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.authyo-ai-dashboard-icon {
+    font-size: 22px;
+    line-height: 1;
+}
+
+.authyo-ai-dashboard-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: #1d2327;
+}
+
+.authyo-ai-dashboard-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+}
+
+.authyo-ai-dash-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 6px;
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+}
+
+.authyo-ai-dash-card.ok {
+    background: #f0faf0;
+    border-color: #c3e6cb;
+}
+
+.authyo-ai-dash-card.warn {
+    background: #fff8e5;
+    border-color: #f0d68a;
+}
+
+.authyo-ai-dash-card.neutral {
+    background: #f0f6fc;
+    border-color: #c5d9ed;
+}
+
+.authyo-ai-dash-card-icon {
+    font-size: 24px;
+    line-height: 1;
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.authyo-ai-dash-card-body {
+    flex: 1;
+    min-width: 0;
+}
+
+.authyo-ai-dash-card-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: #787c82;
+    letter-spacing: 0.5px;
+    margin-bottom: 3px;
+}
+
+.authyo-ai-dash-card-value {
+    font-size: 13px;
+    color: #1d2327;
+    word-break: break-word;
+}
+
+.authyo-ai-dash-card-value a {
+    color: #2271b1;
+    text-decoration: none;
+}
+
+.authyo-ai-dash-card-value a:hover {
+    text-decoration: underline;
+}
+
+.authyo-ai-dashboard-detail {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #e9ecef;
+    font-size: 12px;
+    color: #787c82;
+}
+
+/* ===== KB Summary Dashboard (Knowledge Base page) ===== */
+
+.authyo-ai-kb-dashboard {
+    margin-bottom: 20px;
+}
+
+.authyo-ai-kb-summary {
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-radius: 6px;
+    padding: 20px 25px;
+    border-left: 4px solid #2271b1;
+}
+
+.authyo-ai-kb-summary-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #1d2327;
+    margin-bottom: 14px;
+}
+
+.authyo-ai-kb-stat-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+}
+
+.authyo-ai-kb-stat {
+    text-align: center;
+    padding: 14px 10px;
+    background: #f8f9fa;
+    border-radius: 6px;
+    border: 1px solid #e9ecef;
+}
+
+.authyo-ai-kb-stat-number {
+    font-size: 28px;
+    font-weight: 700;
+    color: #2271b1;
+    line-height: 1.2;
+}
+
+.authyo-ai-kb-stat-label {
+    font-size: 12px;
+    color: #787c82;
+    margin-top: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+}
+
+.authyo-ai-kb-summary-footer {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #e9ecef;
+    font-size: 12px;
+    color: #787c82;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.authyo-ai-kb-summary-empty {
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-radius: 6px;
+    padding: 30px 25px;
+    text-align: center;
+    border-left: 4px solid #dba617;
+}
+
+.authyo-ai-kb-summary-empty-icon {
+    font-size: 40px;
+    margin-bottom: 10px;
+}
+
+.authyo-ai-kb-summary-empty-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: #1d2327;
+    margin-bottom: 6px;
+}
+
+.authyo-ai-kb-summary-empty-desc {
+    font-size: 13px;
+    color: #787c82;
+}
+
+/* Knowledge Base Page */
+
+.authyo-ai-kb-wrap {
+    max-width: 900px;
+}
+
+/* Tabs */
+.authyo-ai-kb-tabs {
+    display: flex;
+    gap: 0;
+    margin-bottom: 0;
+    border-bottom: 1px solid #ccd0d4;
+}
+
+.authyo-ai-kb-tab {
+    padding: 10px 20px;
+    background: #f0f0f1;
+    border: 1px solid #ccd0d4;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: #50575e;
+    margin-bottom: -1px;
+    transition: all 0.2s;
+}
+
+.authyo-ai-kb-tab:hover {
+    background: #e8e8e8;
+}
+
+.authyo-ai-kb-tab.active {
+    background: #fff;
+    color: #1d2327;
+    border-bottom-color: #fff;
+}
+
+/* Panels */
+.authyo-ai-kb-panel {
+    display: none;
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    padding: 20px 25px;
+    margin-bottom: 20px;
+}
+
+.authyo-ai-kb-panel.active {
+    display: block;
+}
+
+.authyo-ai-kb-field {
+    margin-bottom: 15px;
+}
+
+.authyo-ai-kb-field label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 5px;
+    color: #1d2327;
+}
+
+.authyo-ai-kb-field input,
+.authyo-ai-kb-field textarea {
+    width: 100%;
+}
+
+/* Status Message */
+.authyo-ai-kb-status {
+    padding: 12px 15px;
+    border-radius: 4px;
+    margin: 15px 0;
+    font-size: 13px;
+}
+
+.authyo-ai-kb-status.success {
+    background: #d4edda;
+    border: 1px solid #c3e6cb;
+    color: #155724;
+}
+
+.authyo-ai-kb-status.error {
+    background: #f8d7da;
+    border: 1px solid #f5c6cb;
+    color: #721c24;
+}
+
+.authyo-ai-kb-status.info {
+    background: #d1ecf1;
+    border: 1px solid #bee5eb;
+    color: #0c5460;
+}
+
+/* Sources List */
+.authyo-ai-kb-sources {
+    background: #fff;
+    border: 1px solid #ccd0d4;
+    border-radius: 4px;
+    padding: 20px 25px;
+    margin-top: 20px;
+}
+
+.authyo-ai-kb-sources h2 {
+    margin-top: 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #f0f0f1;
+    font-size: 1.2em;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.authyo-ai-kb-count {
+    background: #2271b1;
+    color: #fff;
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-weight: normal;
+}
+
+.authyo-ai-kb-source-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid #f0f0f1;
+}
+
+.authyo-ai-kb-source-item:last-child {
+    border-bottom: none;
+}
+
+.authyo-ai-kb-source-info {
+    flex: 1;
+}
+
+.authyo-ai-kb-source-title {
+    font-weight: 600;
+    color: #1d2327;
+    font-size: 14px;
+}
+
+.authyo-ai-kb-source-meta {
+    font-size: 12px;
+    color: #787c82;
+    margin-top: 4px;
+}
+
+.authyo-ai-kb-source-meta span {
+    margin-right: 12px;
+}
+
+.authyo-ai-kb-source-type {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.authyo-ai-kb-source-type.type-text {
+    background: #e7f3fe;
+    color: #2271b1;
+}
+
+.authyo-ai-kb-source-type.type-url {
+    background: #fef3e7;
+    color: #996800;
+}
+
+.authyo-ai-kb-source-actions .button {
+    margin-left: 5px;
+}
+
+.authyo-ai-kb-empty {
+    text-align: center;
+    padding: 30px;
+    color: #787c82;
+    font-style: italic;
+}
+
+.authyo-ai-kb-loading {
+    text-align: center;
+    padding: 20px;
+    color: #787c82;
+}
+
+/* ===== Content Preview Panel ===== */
+
+.authyo-ai-kb-content-preview {
+    background: #f8f9fa;
+    border: 1px solid #e2e4e7;
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    margin-bottom: 8px;
+    overflow: hidden;
+}
+
+.authyo-ai-kb-preview-header {
+    padding: 10px 16px;
+    background: #eef0f3;
+    border-bottom: 1px solid #e2e4e7;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.authyo-ai-kb-preview-info {
+    font-size: 12px;
+    color: #50575e;
+    font-weight: 500;
+}
+
+.authyo-ai-kb-preview-content {
+    padding: 16px;
+}
+
+.authyo-ai-kb-preview-full {
+    background: #fff;
+    border: 1px solid #e2e4e7;
+    border-radius: 4px;
+    padding: 16px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: #1d2327;
+    max-height: 400px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+}
+
+.authyo-ai-kb-preview-empty {
+    padding: 20px;
+    text-align: center;
+    color: #787c82;
+    font-style: italic;
+}
+
+/* Individual Chunks Accordion */
+
+.authyo-ai-kb-chunks-detail {
+    margin-top: 14px;
+}
+
+.authyo-ai-kb-chunks-summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+    color: #2271b1;
+    padding: 8px 0;
+    user-select: none;
+    list-style: none;
+}
+
+.authyo-ai-kb-chunks-summary::-webkit-details-marker {
+    display: none;
+}
+
+.authyo-ai-kb-chunks-summary::before {
+    content: '\25B6';
+    display: inline-block;
+    margin-right: 6px;
+    font-size: 10px;
+    transition: transform 0.2s;
+}
+
+.authyo-ai-kb-chunks-detail[open] .authyo-ai-kb-chunks-summary::before {
+    transform: rotate(90deg);
+}
+
+.authyo-ai-kb-chunks-summary:hover {
+    color: #135e96;
+}
+
+.authyo-ai-kb-chunks-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+}
+
+.authyo-ai-kb-chunk-item {
+    background: #fff;
+    border: 1px solid #e2e4e7;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.authyo-ai-kb-chunk-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 12px;
+    background: #f6f7f7;
+    border-bottom: 1px solid #e2e4e7;
+}
+
+.authyo-ai-kb-chunk-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: #2271b1;
+    background: #e7f3fe;
+    padding: 2px 8px;
+    border-radius: 3px;
+}
+
+.authyo-ai-kb-chunk-words {
+    font-size: 11px;
+    color: #787c82;
+}
+
+.authyo-ai-kb-chunk-text {
+    padding: 10px 12px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: #3c434a;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+/* ===== Chat Records ===== */
+
+.authyo-cr-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.authyo-cr-badge-fallback {
+    background: #fef3e7;
+    color: #996800;
+}
+
+.authyo-cr-badge-lead {
+    background: #d4edda;
+    color: #155724;
+}
+
+.authyo-cr-badge-none {
+    background: #f0f0f1;
+    color: #787c82;
+}
+
+/* Transcript panel */
+.authyo-cr-transcript-row td {
+    padding: 0 !important;
+    background: #f8f9fa !important;
+}
+
+.authyo-cr-transcript-panel {
+    padding: 16px 20px;
+    border-top: 2px solid #2271b1;
+}
+
+.authyo-cr-transcript {
+    max-height: 400px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.authyo-cr-msg {
+    max-width: 75%;
+    padding: 8px 14px;
+    border-radius: 14px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.authyo-cr-msg-bot {
+    background: #e9ecef;
+    color: #212529;
+    align-self: flex-start;
+    border-bottom-left-radius: 4px;
+}
+
+.authyo-cr-msg-user {
+    background: #2271b1;
+    color: #fff;
+    align-self: flex-end;
+    border-bottom-right-radius: 4px;
+}
+
+.authyo-cr-msg-label {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    opacity: 0.7;
+    margin-bottom: 2px;
+}
+
+.authyo-cr-msg-user .authyo-cr-msg-label {
+    text-align: right;
+}
