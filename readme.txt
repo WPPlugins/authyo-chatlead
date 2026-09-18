@@ -2,8 +2,8 @@
 Contributors: konceptwise
 Tags: lead capture, otp verification, chatbot, contact form, lead generation
 Requires at least: 5.0
-Tested up to: 7.0
-Stable tag: 1.0.5
+Tested up to: 7.1
+Stable tag: 1.0.6
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -101,6 +101,9 @@ When you uninstall (not just deactivate) the plugin, all data is permanently rem
 * Scheduled events
 
 == Changelog ==
+
+= 1.0.6 =
+* Update: Compatibility and stability improvements.
 
 = 1.0.5 =
 * New: AI Chatbot module — answer visitor questions using OpenAI, Claude, Gemini, Mistral, DeepSeek, Groq, or Cohere
