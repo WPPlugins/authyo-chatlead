@@ -79,7 +79,7 @@ class Authyo_ChatLead_Api_Client
 
         $client_id = get_option('authyo_chatlead_client_id');
         $client_secret_enc = get_option('authyo_chatlead_client_secret');
-        $client_secret = $this->decrypt($client_secret_enc);
+        $client_secret = Authyo_AI_Utils::decrypt_key($client_secret_enc);
 
         if (empty($client_id) || empty($client_secret)) {
             return new WP_Error('missing_credentials', __('Authyo Credentials missing.', 'authyo-chatlead'));
@@ -108,26 +108,9 @@ class Authyo_ChatLead_Api_Client
             $args['body'] = wp_json_encode($body);
         }
 
-        // Debug: Log outgoing request details (only in WP_DEBUG mode)
-        if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-            error_log('[Authyo OTP Debug] === REQUEST ==='); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('[Authyo OTP Debug] URL: ' . $url); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('[Authyo OTP Debug] Method: ' . $method); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('[Authyo OTP Debug] Headers: ' . wp_json_encode(array( // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-                'Content-Type' => 'application/json',
-                'clientId' => $client_id,
-                'clientSecret' => '***HIDDEN***',
-                'origin' => isset( $headers['origin'] ) ? $headers['origin'] : '',
-            )));
-            error_log('[Authyo OTP Debug] Body: ' . (isset($args['body']) ? $args['body'] : 'N/A')); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-        }
-
         $response = wp_remote_request($url, $args);
 
         if (is_wp_error($response)) {
-            if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-                error_log('[Authyo OTP Debug] === WP_ERROR === ' . $response->get_error_message()); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            }
             return $response;
         }
 
@@ -135,67 +118,14 @@ class Authyo_ChatLead_Api_Client
         $body = wp_remote_retrieve_body($response);
         $data = json_decode($body, true);
 
-        // Debug: Log the response (only in WP_DEBUG mode)
-        if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-            error_log('[Authyo OTP Debug] === RESPONSE ==='); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('[Authyo OTP Debug] HTTP Status: ' . $code); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            error_log('[Authyo OTP Debug] Response Body: ' . $body); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-        }
-
         if ($code >= 400) {
-            $msg = isset($data['message']) ? $data['message'] : __('API Error', 'authyo-chatlead');
-            $extended_msg = $msg . " (Status: $code)";
-            if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-                error_log('[Authyo OTP Debug] === API ERROR === ' . $extended_msg); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            }
-            return new WP_Error('api_error', $extended_msg, array('status' => $code, 'body' => $body));
+            $msg = isset($data['message']) && is_string($data['message']) ? $data['message'] : __('API Error', 'authyo-chatlead');
+            return new WP_Error('api_error', $msg . " (Status: $code)", array('status' => $code));
+        }
+        if (!is_array($data)) {
+            return new WP_Error('bad_reply', __('Authyo sent a reply that could not be read.', 'authyo-chatlead'));
         }
 
         return $data;
-    }
-
-    /**
-     * Decrypt the secret.
-     *
-     * @param string $value Base64 encoded encrypted string with IV appended.
-     * @return string|false Decrypted string or false.
-     */
-    private function decrypt($value)
-    {
-        if (empty($value)) {
-            return false;
-        }
-
-        $parts = explode('::', base64_decode($value), 2);
-
-        if (count($parts) !== 2) {
-            return false;
-        }
-
-        $encrypted_data = $parts[0];
-        $iv_raw = $parts[1];
-
-        // Determine the correct IV: AES-256-CBC needs exactly 16 bytes.
-        // If IV is 16 bytes, it's raw binary (correct format).
-        // If IV is 24 bytes, it was base64-encoded (buggy format) — decode it.
-        $iv = $iv_raw;
-        if (strlen($iv_raw) !== 16) {
-            $iv_decoded = base64_decode($iv_raw);
-            if ($iv_decoded !== false && strlen($iv_decoded) === 16) {
-                $iv = $iv_decoded;
-            }
-        }
-
-        // Try normalized key (current format)
-        $key = substr(hash('sha256', wp_salt('auth'), true), 0, 32);
-        $result = openssl_decrypt($encrypted_data, 'aes-256-cbc', $key, 0, $iv);
-
-        if ($result !== false) {
-            return $result;
-        }
-
-        // Fallback: try legacy key (raw wp_salt) for secrets encrypted before v1.0.4
-        $legacy_key = wp_salt('auth');
-        return openssl_decrypt($encrypted_data, 'aes-256-cbc', $legacy_key, 0, $iv);
     }
 }

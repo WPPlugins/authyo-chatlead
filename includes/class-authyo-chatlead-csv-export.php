@@ -1,246 +1,135 @@
 <?php
-
-if ( ! defined( 'ABSPATH' ) ) {
-    exit;
-}
-
 /**
- * CSV Export for Leads.
- *
- * Streams all (or a filtered subset of) leads from the database directly to
- * the browser as a downloadable CSV file.  Both public methods verify the
- * current user's capability and a nonce before any data is emitted.
+ * Download of leads as a CSV file.
  *
  * @since      1.1.0
  * @package    Authyo_ChatLead
  * @subpackage Authyo_ChatLead/includes
  */
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
 class Authyo_ChatLead_CSV_Export {
 
     /**
-     * The leads table name (without prefix — prefix added at runtime).
+     * Send the leads that match the filters in the address, then stop.
      */
-    const TABLE_SUFFIX = 'authyo_chatlead_leads';
-
-    /**
-     * CSV column headers, in order.
-     *
-     * @var string[]
-     */
-    private $columns = array(
-        'ID',
-        'Name',
-        'Email',
-        'Email Verified',
-        'Country',
-        'Phone',
-        'Phone Verified',
-        'Message',
-        'Additional Data',
-        'Date',
-    );
-
-    /**
-     * Returns the fully-qualified leads table name.
-     *
-     * @return string
-     */
-    private function get_table_name() {
-        global $wpdb;
-        return $wpdb->prefix . self::TABLE_SUFFIX;
-    }
-
-    /**
-     * Verify the request is authorised.
-     *
-     * Checks both capability and the nonce that must be passed as
-     * `authyo_export_nonce` in the request (GET or POST).
-     *
-     * @return void  Calls wp_die() on failure.
-     */
-    private function verify_request() {
-        if ( ! current_user_can( 'manage_options' ) ) {
-            wp_die( esc_html__( 'You do not have permission to export leads.', 'authyo-chatlead' ) );
+    public function export() {
+        if ( ! current_user_can( Authyo_ChatLead_Access::CAP ) ) {
+            wp_die( esc_html__( 'You do not have permission to export leads.', 'authyo-chatlead' ), '', array( 'response' => 403 ) );
         }
-
-        $nonce = isset( $_REQUEST['authyo_export_nonce'] )
-            ? sanitize_text_field( wp_unslash( $_REQUEST['authyo_export_nonce'] ) )
-            : '';
-
+        $nonce = isset( $_REQUEST['authyo_export_nonce'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['authyo_export_nonce'] ) ) : '';
         if ( ! wp_verify_nonce( $nonce, 'authyo_chatlead_export_leads' ) ) {
-            wp_die( esc_html__( 'Security check failed. Please refresh the page and try again.', 'authyo-chatlead' ) );
-        }
-    }
-
-    /**
-     * Send HTTP headers that instruct the browser to download a CSV file.
-     *
-     * @return void
-     */
-    private function send_headers() {
-        $filename = 'authyo-leads-' . gmdate( 'Y-m-d' ) . '.csv';
-
-        // Prevent any output buffering from interfering.
-        if ( ob_get_level() ) {
-            ob_end_clean();
+            wp_die( esc_html__( 'Security check failed. Please refresh the page and try again.', 'authyo-chatlead' ), '', array( 'response' => 403 ) );
         }
 
+        while ( ob_get_level() && ob_end_clean() ) {
+            continue;
+        }
+        nocache_headers();
         header( 'Content-Type: text/csv; charset=utf-8' );
-        header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
-        header( 'Pragma: no-cache' );
-        header( 'Expires: 0' );
+        header( 'X-Content-Type-Options: nosniff' );
+        header( 'Content-Disposition: attachment; filename="authyo-leads-' . current_time( 'Y-m-d' ) . '.csv"' );
+
+        require_once plugin_dir_path( __DIR__ ) . 'admin/class-authyo-chatlead-leads-list.php';
+        $this->write( Authyo_ChatLead_Leads_List::get_filters() );
+        exit;
     }
 
     /**
-     * Map a single database row to a CSV row array.
+     * Print all matching leads, newest first, in small groups to save memory.
      *
-     * @param object $row stdClass row from $wpdb->get_results().
-     * @return array Ordered values matching $this->columns.
+     * @param array $filters See Authyo_ChatLead_Leads_List::get_filters().
      */
-    private function row_to_csv( $row ) {
+    public function write( $filters ) {
+        global $wpdb;
+        $table                  = esc_sql( $wpdb->prefix . 'authyo_chatlead_leads' );
+        list( $where, $values ) = Authyo_ChatLead_Leads_List::get_where( $filters );
+
+        echo "\xEF\xBB\xBF"; // So that Excel reads special letters correctly
+        $this->write_line( array(
+            __( 'ID', 'authyo-chatlead' ),
+            __( 'Date', 'authyo-chatlead' ),
+            __( 'Status', 'authyo-chatlead' ),
+            __( 'Name', 'authyo-chatlead' ),
+            __( 'Email', 'authyo-chatlead' ),
+            __( 'Email verified', 'authyo-chatlead' ),
+            __( 'Phone', 'authyo-chatlead' ),
+            __( 'Phone verified', 'authyo-chatlead' ),
+            __( 'Country', 'authyo-chatlead' ),
+            __( 'Message', 'authyo-chatlead' ),
+            __( 'More answers', 'authyo-chatlead' ),
+        ) );
+
+        $last_id = PHP_INT_MAX;
+        do {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $where is made of fixed parts; all values go through prepare().
+            $leads = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE {$where} AND id < %d ORDER BY id DESC LIMIT 500", array_merge( $values, array( $last_id ) ) ), ARRAY_A );
+            foreach ( $leads as $lead ) {
+                $this->write_line( $this->get_cells( $lead ) );
+                $last_id = (int) $lead['id'];
+            }
+        } while ( count( $leads ) === 500 );
+    }
+
+    /**
+     * The cells of one lead.
+     *
+     * @param array $lead Database row.
+     * @return array
+     */
+    private function get_cells( $lead ) {
+        $yes    = __( 'Yes', 'authyo-chatlead' );
+        $no     = __( 'No', 'authyo-chatlead' );
+        $status = Authyo_ChatLead_Leads_List::get_statuses()[ Authyo_ChatLead_Leads_List::get_status( $lead ) ];
+        $more   = array();
+        foreach ( Authyo_AI_Utils::get_extra_answers( $lead['meta_json'] ) as $answer ) {
+            $more[] = $answer[0] . ': ' . $answer[1];
+        }
         return array(
-            isset( $row->id )             ? (int) $row->id                                      : '',
-            isset( $row->name )           ? $row->name                                           : '',
-            isset( $row->email )          ? $row->email                                          : '',
-            isset( $row->email_verified ) ? ( $row->email_verified ? 'Yes' : 'No' )             : 'No',
-            isset( $row->country_name )   ? $row->country_name . ' ' . ( $row->country_code ?? '' ) : '',
-            isset( $row->phone )          ? $row->phone                                          : '',
-            isset( $row->phone_verified ) ? ( $row->phone_verified ? 'Yes' : 'No' )             : 'No',
-            isset( $row->message )        ? $row->message                                        : '',
-            isset( $row->meta_json )      ? $row->meta_json                                      : '',
-            isset( $row->created_at )     ? $row->created_at                                     : '',
+            $lead['id'],
+            $lead['created_at'],
+            $status['label'],
+            $lead['name'],
+            $lead['email'],
+            $lead['email_verified'] ? $yes : $no,
+            '' === (string) $lead['phone'] ? '' : trim( $lead['country_code'] . ' ' . $lead['phone'] ),
+            $lead['phone_verified'] ? $yes : $no,
+            $lead['country_name'],
+            $lead['message'],
+            implode( "\n", $more ),
         );
     }
 
     /**
-     * Write all leads to a CSV stream.
+     * Print one line of the file.
      *
-     * Verifies capability + nonce, then streams every row from the leads table
-     * as a CSV download. Calls exit after output is complete.
-     *
-     * @return void  Never returns; calls exit.
+     * @param array $cells Values.
      */
-    public function export() {
-        $this->verify_request();
-
-        global $wpdb;
-        $table_name = $this->get_table_name();
-
-        $this->send_headers();
-
-        $output = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        if ( false === $output ) {
-            wp_die( esc_html__( 'Could not open output stream for CSV export.', 'authyo-chatlead' ) );
+    private function write_line( $cells ) {
+        $line = array();
+        foreach ( $cells as $cell ) {
+            $line[] = '"' . str_replace( '"', '""', self::safe_cell( (string) $cell ) ) . '"';
         }
-
-        // UTF-8 BOM so Excel opens the file with the correct encoding.
-        fwrite( $output, "\xEF\xBB\xBF" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-
-        fputcsv( $output, $this->columns );
-
-        // Chunked processing to avoid memory exhaustion on large tables
-        $offset = 0;
-        $batch_size = 1000;
-        do {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-            $leads = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table_name} ORDER BY id DESC LIMIT %d OFFSET %d", $batch_size, $offset ) );
-            $offset += $batch_size;
-
-            if ( ! empty( $leads ) ) {
-                foreach ( $leads as $row ) {
-                    fputcsv( $output, $this->row_to_csv( $row ) );
-                }
-            }
-        } while ( ! empty( $leads ) );
-
-        fclose( $output ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        exit;
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a CSV file, not HTML.
+        echo implode( ',', $line ) . "\r\n";
     }
 
     /**
-     * Write a filtered subset of leads to a CSV stream.
+     * Spreadsheet programs run cells that start with = + - @ as formulas.
+     * A leading ' makes them text. Plain phone numbers are left as they are.
      *
-     * Accepts an associative array of filter arguments. All string inputs are
-     * sanitized before use in queries.
-     *
-     * @param array $args {
-     *     Optional filter parameters.
-     *
-     *     @type string $date_from     ISO date string "YYYY-MM-DD" — include leads from this date.
-     *     @type string $date_to       ISO date string "YYYY-MM-DD" — include leads up to this date.
-     *     @type bool   $verified_only If true, only export leads where email_verified = 1.
-     *     @type string $search        Search term matched against name, email, or phone.
-     * }
-     * @return void  Never returns; calls exit.
+     * @param string $cell Value.
+     * @return string
      */
-    public function export_filtered( $args = array() ) {
-        $this->verify_request();
-
-        global $wpdb;
-        $table_name = $this->get_table_name();
-
-        // Sanitize all filter inputs.
-        $date_from     = isset( $args['date_from'] )     ? sanitize_text_field( $args['date_from'] )     : '';
-        $date_to       = isset( $args['date_to'] )       ? sanitize_text_field( $args['date_to'] )       : '';
-        $verified_only = isset( $args['verified_only'] ) ? (bool) $args['verified_only']                 : false;
-        $search        = isset( $args['search'] )        ? sanitize_text_field( $args['search'] )        : '';
-
-        $where_clauses = array( '1=1' );
-        $query_args    = array();
-
-        if ( ! empty( $date_from ) ) {
-            $where_clauses[] = 'created_at >= %s';
-            $query_args[]    = $date_from . ' 00:00:00';
+    public static function safe_cell( $cell ) {
+        if ( preg_match( '/^\+[0-9][0-9 ]*$/D', $cell ) ) {
+            return $cell;
         }
-
-        if ( ! empty( $date_to ) ) {
-            $where_clauses[] = 'created_at <= %s';
-            $query_args[]    = $date_to . ' 23:59:59';
-        }
-
-        if ( $verified_only ) {
-            $where_clauses[] = 'email_verified = 1';
-        }
-
-        if ( ! empty( $search ) ) {
-            $like            = '%' . $wpdb->esc_like( $search ) . '%';
-            $where_clauses[] = '(name LIKE %s OR email LIKE %s OR phone LIKE %s)';
-            $query_args[]    = $like;
-            $query_args[]    = $like;
-            $query_args[]    = $like;
-        }
-
-        $where_sql = implode( ' AND ', $where_clauses );
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Table name from trusted $wpdb->prefix; WHERE clause built from whitelisted placeholders
-        $sql = "SELECT * FROM {$table_name} WHERE {$where_sql} ORDER BY id DESC";
-
-        if ( ! empty( $query_args ) ) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic SQL built from whitelisted placeholders
-            $sql = $wpdb->prepare( $sql, $query_args );
-        }
-
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $leads = $wpdb->get_results( $sql );
-
-        $this->send_headers();
-
-        $output = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        if ( false === $output ) {
-            wp_die( esc_html__( 'Could not open output stream for CSV export.', 'authyo-chatlead' ) );
-        }
-
-        // UTF-8 BOM for Excel compatibility.
-        fwrite( $output, "\xEF\xBB\xBF" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-
-        fputcsv( $output, $this->columns );
-
-        if ( ! empty( $leads ) ) {
-            foreach ( $leads as $row ) {
-                fputcsv( $output, $this->row_to_csv( $row ) );
-            }
-        }
-
-        fclose( $output ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        exit;
+        // The second part: the same signs in full width, as typed in East Asia
+        $risky = preg_match( '/^[\t\r\n]|^\s*[=+\-@]/', $cell ) || preg_match( '/^\s*[\x{FF1D}\x{FF0B}\x{FF0D}\x{FF20}]/u', $cell );
+        return $risky ? "'" . $cell : $cell;
     }
 }

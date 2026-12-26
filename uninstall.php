@@ -4,7 +4,8 @@
  * Uninstall script for Authyo ChatLead – Chatbot Lead Capture
  *
  * This file is executed when the plugin is uninstalled via WordPress admin.
- * It removes all plugin data including options, database tables, and uploaded files.
+ * It removes the options, database tables, scheduled events and uploaded files of the
+ * plugin, on every site of a multisite network.
  *
  * @since      1.0.0
  * @package    Authyo_ChatLead
@@ -16,15 +17,14 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 }
 
 /**
- * Perform plugin uninstallation logic.
- * Wrapped in a function to avoid global variable naming conflicts.
+ * Remove everything the plugin saved on the current site.
+ *
+ * Names starting with "cla_" belong to the first versions of the plugin.
  */
-(function () {
+function authyo_chatlead_uninstall_site() {
     global $wpdb;
 
-    // Remove plugin options (both new and legacy for thorough cleanup)
-    // Legacy options ('cla_' prefix) are checked to ensures complete cleanup of previous versions.
-    $authyo_chatlead_options = array(
+    $options = array(
         'authyo_chatlead_app_id',
         'authyo_chatlead_client_id',
         'authyo_chatlead_client_secret',
@@ -33,6 +33,14 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
         'authyo_chatlead_enable_greeting',
         'authyo_chatlead_greeting_messages',
         'authyo_chatlead_enable_email',
+        'authyo_chatlead_require_otp',
+        'authyo_chatlead_otp_countries',
+        'authyo_chatlead_lead_roles',
+        'authyo_chatlead_prune_leads_days',
+        'authyo_chatlead_use',
+        'authyo_chatlead_lead_welcome',
+        'authyo_chatlead_privacy_note',
+        'authyo_chatlead_robot_size',
         'authyo_chatlead_email_to',
         'authyo_chatlead_email_from',
         'authyo_chatlead_email_subject',
@@ -65,6 +73,8 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
         'authyo_ai_suggested_questions',
         'authyo_ai_cache_ttl',
         'authyo_ai_webhook_url',
+        'authyo_ai_webhook_secret',
+        'authyo_lead_status_migrated',
         'authyo_ai_business_hours_enabled',
         'authyo_ai_offline_message',
         'authyo_ai_business_schedule',
@@ -81,6 +91,16 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
         'authyo_ai_form_source',
         'authyo_ai_form_id',
         'authyo_ai_form_field_config',
+        'authyo_ai_show_branding',
+        'authyo_ai_key_provider',
+        'authyo_ai_last_error',
+        'authyo_ai_chatbot_db_version',
+        'authyo_ai_usage_schema_version',
+        'authyo_ai_fallback_hash_unique',
+        'authyo_chatlead_schema',
+        'authyo_chatlead_schema_try',
+        'authyo_ai_webhook_problem',
+        'authyo_chatlead_db_version',
         // Legacy options
         'cla_app_id',
         'cla_client_id',
@@ -91,79 +111,60 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
         'cla_primary_color',
         'cla_widget_position',
     );
-
-    foreach ($authyo_chatlead_options as $option) {
-        delete_option($option);
+    foreach ( $options as $option ) {
+        delete_option( $option );
     }
 
-    // Remove database tables (both new and legacy)
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_chatlead_leads");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}cla_leads");
-    // AI Chatbot tables
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_knowledge_base");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_conversations");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_fallback_questions");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_response_cache");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_parameters");
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}authyo_ai_usage_log");
+    delete_metadata( 'user', 0, 'authyo_leads_per_page', '', true );
 
-    // Initialize the WordPress Filesystem, if it's not already.
+    $tables = array(
+        'authyo_chatlead_leads',
+        'authyo_ai_knowledge_base',
+        'authyo_ai_conversations',
+        'authyo_ai_fallback_questions',
+        'authyo_ai_response_cache',
+        'authyo_ai_parameters',
+        'authyo_ai_usage_log',
+        'cla_leads',
+    );
+    foreach ( $tables as $table ) {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Fixed table names
+        $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}{$table}" );
+    }
+
+    foreach ( array( 'authyo_ai_daily_prune', 'authyo_chatlead_daily_country_refresh', 'cla_daily_country_refresh' ) as $event ) {
+        wp_clear_scheduled_hook( $event );
+    }
+    wp_unschedule_hook( 'authyo_ai_webhook_send' );
+
+    // Short-lived entries: limits, verified contacts, the old country list
+    foreach ( array( 'authyo_rl_', 'authyo_verified_', 'authyo_lead_', 'authyo_ai_', 'authyo_chatlead_', 'cla_country_list' ) as $prefix ) {
+        foreach ( array( '_transient_', '_transient_timeout_' ) as $kind ) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WordPress has no function to delete by prefix
+            $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( $kind . $prefix ) . '%' ) );
+        }
+    }
+
+    // Files of older versions
     global $wp_filesystem;
-    if (empty($wp_filesystem)) {
-        require_once ABSPATH . 'wp-admin/includes/file.php';
-        WP_Filesystem();
-    }
-
-    // Remove uploaded files
-    $upload_dir = wp_upload_dir();
-    $directories_to_clean = array(
-        $upload_dir['basedir'] . '/authyo-chatlead',
-        $upload_dir['basedir'] . '/chatlead-by-authyo',
-    );
-
-    foreach ($directories_to_clean as $directory) {
-        if ($wp_filesystem->exists($directory)) {
-            $wp_filesystem->delete($directory, true);
+    require_once ABSPATH . 'wp-admin/includes/file.php';
+    if ( WP_Filesystem() ) {
+        $upload_dir = wp_upload_dir( null, false );
+        foreach ( array( 'authyo-chatlead', 'chatlead-by-authyo' ) as $folder ) {
+            $folder = $upload_dir['basedir'] . '/' . $folder;
+            if ( $wp_filesystem->exists( $folder ) ) {
+                $wp_filesystem->delete( $folder, true );
+            }
         }
     }
+}
 
-    // Clear scheduled events (both new and legacy)
-    $events = array(
-        'authyo_chatlead_daily_country_refresh',
-        'cla_daily_country_refresh',
-    );
-
-    foreach ($events as $event) {
-        $timestamp = wp_next_scheduled($event);
-        if ($timestamp) {
-            wp_unschedule_event($timestamp, $event);
-        }
+if ( is_multisite() ) {
+    foreach ( get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) as $authyo_chatlead_site ) {
+        switch_to_blog( $authyo_chatlead_site );
+        authyo_chatlead_uninstall_site();
+        restore_current_blog();
     }
-
-    // Clear any transients
-    delete_transient('authyo_chatlead_country_list');
-    delete_transient('cla_country_list');
-
-    // Clean up rate-limit transients (pattern: authyo_rl_*)
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_authyo_rl_%' OR option_name LIKE '_transient_timeout_authyo_rl_%'" );
-
-    // Clean up cache-related transients
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_authyo_ai_%' OR option_name LIKE '_transient_timeout_authyo_ai_%'" );
-
-    // Clear auto-prune cron
-    $prune_timestamp = wp_next_scheduled('authyo_ai_daily_prune');
-    if ($prune_timestamp) {
-        wp_unschedule_event($prune_timestamp, 'authyo_ai_daily_prune');
-    }
-})();
-
+} else {
+    authyo_chatlead_uninstall_site();
+}

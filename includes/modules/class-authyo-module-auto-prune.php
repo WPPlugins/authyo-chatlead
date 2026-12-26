@@ -1,6 +1,6 @@
 <?php
 /**
- * Auto-Prune Module - automatically deletes old conversations.
+ * Auto-Prune Module - automatically deletes old chats and leads.
  *
  * @since      1.0.5
  * @package    Authyo_ChatLead
@@ -27,6 +27,16 @@ class Authyo_Module_Auto_Prune {
      * Run the prune job.
      */
     public function run_prune() {
+        // Saved answers that are too old to be used again
+        ( new Authyo_AI_Response_Cache() )->clear_expired();
+
+        $lead_days = (int) get_option( 'authyo_chatlead_prune_leads_days', 0 );
+        if ( $lead_days > 0 ) {
+            global $wpdb;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+            $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->prefix}authyo_chatlead_leads WHERE created_at < DATE_SUB( %s, INTERVAL %d DAY )", current_time( 'mysql' ), $lead_days ) );
+        }
+
         $days = (int) get_option( 'authyo_ai_prune_days', 0 );
         if ( $days <= 0 ) {
             return; // Pruning disabled
@@ -37,12 +47,8 @@ class Authyo_Module_Auto_Prune {
             $log = new Authyo_AI_Conversation_Log();
             $log->delete_old( $days );
         }
-
-        // Clear expired response cache entries
-        if ( class_exists( 'Authyo_AI_Response_Cache' ) ) {
-            $cache = new Authyo_AI_Response_Cache();
-            $cache->clear_expired();
-        }
+        ( new Authyo_AI_Fallback_Tracker() )->delete_old( $days );
+        Authyo_Module_Usage_Tracker::delete_old( $days );
     }
 
     /**

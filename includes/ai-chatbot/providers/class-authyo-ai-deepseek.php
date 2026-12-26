@@ -2,8 +2,6 @@
 /**
  * DeepSeek Provider implementation.
  *
- * Uses OpenAI-compatible chat completions API.
- *
  * @since      1.1.0
  * @package    Authyo_ChatLead
  * @subpackage Authyo_ChatLead/includes/ai-chatbot/providers
@@ -13,85 +11,38 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-class Authyo_AI_DeepSeek extends Authyo_AI_Provider {
+class Authyo_AI_DeepSeek extends Authyo_AI_OpenAI_Compatible {
 
-    protected $name = 'DeepSeek';
-    protected $slug = 'deepseek';
+    protected $name          = 'DeepSeek';
+    protected $slug          = 'deepseek';
+    protected $default_model = 'deepseek-flash';
+    protected $url           = 'https://api.deepseek.com/chat/completions'; // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- The site owner chooses the provider and uses their own key; the WordPress AI Client needs WordPress 7.0, this plugin supports 5.5
 
-    private $api_base = 'https://api.deepseek.com/v1';
+    protected $replaced_models = array(
+        'deepseek-chat' => 'deepseek-flash',
+        'deepseek-reasoner' => 'deepseek-flash',
+    );
 
     /**
-     * Get available DeepSeek models.
+     * Get available models. The first one is used when the provider is chosen.
      *
      * @return array
      */
     public function get_available_models() {
         return array(
-            'deepseek-chat'     => 'DeepSeek V3 (Fast, affordable)',
-            'deepseek-reasoner' => 'DeepSeek R1 (Reasoning, most capable)',
+            'deepseek-flash' => 'DeepSeek Flash (Fast, affordable)',
+            'deepseek-v4-pro' => 'DeepSeek V4 Pro (Most capable)',
         );
     }
 
     /**
-     * Send a chat completion request to DeepSeek.
-     *
-     * @param array  $messages     Array of message objects.
-     * @param string $system_prompt System prompt with context.
-     * @param array  $options      Additional options.
-     * @return string|WP_Error
+     * Thinking is on by default at DeepSeek; a chat needs the answer without that wait.
      */
-    public function chat( $messages, $system_prompt = '', $options = array() ) {
-        if ( ! $this->is_configured() ) {
-            return new WP_Error( 'not_configured', __( 'DeepSeek API key is not configured.', 'authyo-chatlead' ) );
-        }
-
-        $model       = ! empty( $this->model ) ? $this->model : 'deepseek-chat';
-        $max_tokens  = isset( $options['max_tokens'] ) ? (int) $options['max_tokens'] : 1024;
-        $temperature = isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7;
-
-        $api_messages = array();
-
-        if ( ! empty( $system_prompt ) ) {
-            $api_messages[] = array( 'role' => 'system', 'content' => $system_prompt );
-        }
-
-        foreach ( $messages as $msg ) {
-            $api_messages[] = array(
-                'role'    => sanitize_text_field( $msg['role'] ),
-                'content' => $msg['content'],
-            );
-        }
-
-        $body = array(
-            'model'       => $model,
-            'messages'    => $api_messages,
+    protected function get_model_fields( $max_tokens, $temperature ) {
+        return array(
             'max_tokens'  => $max_tokens,
             'temperature' => $temperature,
+            'thinking'    => array( 'type' => 'disabled' ),
         );
-
-        $headers = array(
-            'Authorization' => 'Bearer ' . $this->api_key,
-        );
-
-        $response = $this->make_request( $this->api_base . '/chat/completions', $body, $headers );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
-        }
-
-        // Capture token usage from response (OpenAI-compatible format)
-        if ( isset( $response['usage'] ) ) {
-            $this->last_usage = array(
-                'prompt_tokens'     => isset( $response['usage']['prompt_tokens'] ) ? (int) $response['usage']['prompt_tokens'] : 0,
-                'completion_tokens' => isset( $response['usage']['completion_tokens'] ) ? (int) $response['usage']['completion_tokens'] : 0,
-                'total_tokens'      => isset( $response['usage']['total_tokens'] ) ? (int) $response['usage']['total_tokens'] : 0,
-            );
-        }
-
-        if ( isset( $response['choices'][0]['message']['content'] ) ) {
-            return trim( $response['choices'][0]['message']['content'] );
-        }
-
-        return new WP_Error( 'invalid_response', __( 'Unexpected response from DeepSeek.', 'authyo-chatlead' ) );
     }
 }

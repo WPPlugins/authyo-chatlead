@@ -15,6 +15,32 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Authyo_Form_Adapter_CF7 {
 
     /**
+     * Kinds of fields the chat can ask: type in Contact Form 7 or a well-known add-on => type
+     * in the chat. Other kinds are not asked: they can be a file, a captcha or a trap for robots.
+     */
+    const TYPES = array(
+        'text'       => 'text',
+        'email'      => 'email',
+        'tel'        => 'tel',
+        'intl_tel'   => 'tel',
+        'phonetext'  => 'tel',
+        'url'        => 'url',
+        'textarea'   => 'textarea',
+        'number'     => 'number',
+        'range'      => 'number',
+        'date'       => 'date',
+        'select'     => 'select',
+        'radio'      => 'radio',
+        'checkbox'   => 'checkbox',
+        'acceptance' => 'checkbox',
+    );
+
+    /**
+     * Parts of a form that are not questions.
+     */
+    const NO_QUESTION = array( 'submit', 'hidden', 'captchac', 'count', 'reflection', 'response', 'output', 'recaptcha', 'turnstile', 'honeypot', 'dynamichidden', 'dynamic_hidden' );
+
+    /**
      * Check if Contact Form 7 is installed and active.
      *
      * @return bool
@@ -72,18 +98,19 @@ class Authyo_Form_Adapter_CF7 {
         $fields = array();
 
         foreach ( $tags as $tag ) {
-            // Skip submit buttons and hidden fields
-            if ( in_array( $tag->basetype, array( 'submit', 'hidden', 'acceptance' ), true ) ) {
+            if ( empty( $tag->name ) || in_array( $tag->basetype, self::NO_QUESTION, true ) || self::is_unsafe( $tag ) ) {
                 continue;
             }
 
-            if ( empty( $tag->name ) ) {
+            // Consent boxes: required unless marked optional. An "invert" box must stay unticked, so it is not asked.
+            $is_consent = 'acceptance' === $tag->basetype;
+            if ( $is_consent && $tag->has_option( 'invert' ) ) {
                 continue;
             }
 
             $field = array(
                 'name'        => $tag->name,
-                'type'        => $this->map_cf7_type( $tag->basetype ),
+                'type'        => self::TYPES[ $tag->basetype ],
                 'label'       => $this->generate_label( $tag->name ),
                 'placeholder' => $this->get_placeholder( $tag ),
                 'required'    => $tag->is_required(),
@@ -93,9 +120,21 @@ class Authyo_Form_Adapter_CF7 {
                 'cf7_type'    => $tag->basetype,
             );
 
+            if ( $is_consent ) {
+                $field['required'] = ! $tag->has_option( 'optional' );
+                $consent_text      = trim( wp_strip_all_tags( (string) $tag->content ) );
+                if ( '' !== $consent_text ) {
+                    $field['bot_message'] = $consent_text;
+                }
+            }
+
             // Extract options for select, radio, checkbox
             if ( in_array( $tag->basetype, array( 'select', 'radio', 'checkbox' ), true ) ) {
-                $field['options'] = $tag->values;
+                $field['options'] = array_values( array_merge( $tag->values, (array) $tag->get_data_option() ) );
+                // The first option can be a text such as "Please choose"
+                if ( $tag->has_option( 'first_as_label' ) ) {
+                    array_shift( $field['options'] );
+                }
             }
 
             $fields[] = $field;
@@ -105,129 +144,119 @@ class Authyo_Form_Adapter_CF7 {
     }
 
     /**
-     * Submit data to CF7 natively.
+     * Whether a field must not be asked in the chat.
+     *
+     * @param WPCF7_FormTag $tag The form tag.
+     * @return bool
+     */
+    private static function is_unsafe( $tag ) {
+        return ! isset( self::TYPES[ $tag->basetype ] )
+            || preg_match( '/passwor[dt]|card-?_?number|credit-?_?card|cvv|cvc/i', $tag->name );
+    }
+
+    /**
+     * Names of the fields that are not asked, to tell the site owner.
+     *
+     * @param int $form_id The CF7 form post ID.
+     * @return array
+     */
+    public function get_skipped_fields( $form_id ) {
+        $form    = $this->is_available() ? wpcf7_contact_form( $form_id ) : null;
+        $skipped = array();
+        foreach ( $form ? $form->scan_form_tags() : array() as $tag ) {
+            if ( ! empty( $tag->name ) && ! in_array( $tag->basetype, self::NO_QUESTION, true ) && self::is_unsafe( $tag ) ) {
+                $skipped[] = $this->generate_label( $tag->name );
+            }
+        }
+        return array_unique( $skipped );
+    }
+
+    /**
+     * Send the answers through Contact Form 7 itself: with its spam filters, mail
+     * templates and the plugins that listen to it.
      *
      * @param int   $form_id      The CF7 form ID.
-     * @param array $data         The submitted data.
+     * @param array $data         Answers, field name => text.
      * @param array $field_config The field configuration.
-     * @return bool Success.
+     * @return bool True if Contact Form 7 sent its email.
      */
     public function submit( $form_id, $data, $field_config ) {
-        if ( ! $this->is_available() ) {
+        $form = $this->is_available() ? wpcf7_contact_form( $form_id ) : null;
+        // Contact Form 7 handles one submission per request
+        if ( ! $form || ! class_exists( 'WPCF7_Submission' ) || WPCF7_Submission::get_instance() ) {
             return false;
         }
 
-        $contact_form = wpcf7_contact_form( $form_id );
-        if ( ! $contact_form ) {
-            return false;
-        }
-
-        // Build the posted data array that CF7 expects
-        $posted_data = array();
+        $answers = array();
         foreach ( $field_config as $field ) {
-            $fname = $field['name'];
-            if ( isset( $data[ $fname ] ) ) {
-                $posted_data[ $fname ] = sanitize_text_field( $data[ $fname ] );
-            } elseif ( isset( $data[ $field['label'] ] ) ) {
-                $posted_data[ $fname ] = sanitize_text_field( $data[ $field['label'] ] );
+            $name = $field['name'];
+            if ( ! isset( $data[ $name ] ) || '' === $data[ $name ] ) {
+                continue;
+            }
+            if ( 'acceptance' === $field['cf7_type'] ) {
+                if ( 'yes' === $data[ $name ] ) {
+                    $answers[ $name ] = '1';
+                }
+            } elseif ( 'checkbox' === $field['cf7_type'] ) {
+                $answers[ $name ] = Authyo_Module_Form_Integration::split_choices( $data[ $name ], $field['options'] );
+            } else {
+                $answers[ $name ] = $data[ $name ];
             }
         }
 
-        // Map common field names from our lead data
-        $name_fields  = array( 'your-name', 'name', 'full-name', 'your_name' );
-        $email_fields = array( 'your-email', 'email', 'your_email', 'mail' );
-        $phone_fields = array( 'your-phone', 'phone', 'tel', 'your_phone', 'mobile' );
-        $msg_fields   = array( 'your-message', 'message', 'your_message', 'msg', 'comments' );
-
-        foreach ( $name_fields as $f ) {
-            if ( ! isset( $posted_data[ $f ] ) && ! empty( $data['name'] ) ) {
-                $posted_data[ $f ] = sanitize_text_field( $data['name'] );
-            }
-        }
-        foreach ( $email_fields as $f ) {
-            if ( ! isset( $posted_data[ $f ] ) && ! empty( $data['email'] ) ) {
-                $posted_data[ $f ] = sanitize_email( $data['email'] );
-            }
-        }
-        foreach ( $phone_fields as $f ) {
-            if ( ! isset( $posted_data[ $f ] ) && ! empty( $data['phone'] ) ) {
-                $posted_data[ $f ] = sanitize_text_field( $data['phone'] );
-            }
-        }
-        foreach ( $msg_fields as $f ) {
-            if ( ! isset( $posted_data[ $f ] ) && ! empty( $data['message'] ) ) {
-                $posted_data[ $f ] = sanitize_textarea_field( $data['message'] );
+        // A captcha needs the form on the page. The chat has its own request limit and hidden spam field.
+        $captchas = array( 'wpcf7_recaptcha_verify_response', 'wpcf7_turnstile_verify_response' );
+        $removed  = array();
+        foreach ( $captchas as $captcha ) {
+            $priority = has_filter( 'wpcf7_spam', $captcha );
+            if ( false !== $priority ) {
+                remove_filter( 'wpcf7_spam', $captcha, $priority );
+                $removed[ $captcha ] = $priority;
             }
         }
 
-        // Send the mail using CF7's mail template with our tag replacements
-        $mail   = $contact_form->prop( 'mail' );
-        $mail_2 = $contact_form->prop( 'mail_2' );
-
-        if ( $mail ) {
-            $this->send_cf7_mail( $contact_form, $mail, $posted_data );
+        // Contact Form 7 reads the answers from $_POST
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- the visitor's request was checked before; the old value is put back.
+        $before = $_POST;
+        $_POST  = wp_slash( $answers ) + array( '_wpnonce' => wpcf7_create_nonce() );
+        try {
+            $sent = $this->run_submission( $form );
+        } finally {
+            $_POST = $before;
+            foreach ( $removed as $captcha => $priority ) {
+                add_filter( 'wpcf7_spam', $captcha, $priority, 2 );
+            }
         }
-        if ( $mail_2 && ! empty( $mail_2['active'] ) ) {
-            $this->send_cf7_mail( $contact_form, $mail_2, $posted_data );
-        }
+        // phpcs:enable
 
-        // Fire a custom hook for any integrations that want to process chatbot-submitted CF7 data
-        do_action( 'authyo_chatlead_cf7_submitted', $contact_form, $posted_data );
-
-        return true;
+        do_action( 'authyo_chatlead_cf7_submitted', $form, $answers );
+        return $sent;
     }
 
     /**
-     * Send a CF7 mail by replacing tags in template.
-     *
-     * @param WPCF7_ContactForm $form        The CF7 form.
-     * @param array             $mail_config The mail configuration.
-     * @param array             $posted_data The posted data.
+     * @param WPCF7_ContactForm $form The CF7 form, with the answers in $_POST.
+     * @return bool True if the email was handed over for sending.
      */
-    private function send_cf7_mail( $form, $mail_config, $posted_data ) {
-        $subject = $mail_config['subject'] ?? '';
-        $body    = $mail_config['body'] ?? '';
-        $to      = $mail_config['recipient'] ?? get_option( 'admin_email' );
-        $from    = $mail_config['sender'] ?? '';
-
-        // Replace CF7 mail tags like [your-name], [your-email]
-        foreach ( $posted_data as $key => $value ) {
-            $subject = str_replace( '[' . $key . ']', $value, $subject );
-            $body    = str_replace( '[' . $key . ']', $value, $body );
-            $to      = str_replace( '[' . $key . ']', $value, $to );
-            $from    = str_replace( '[' . $key . ']', $value, $from );
+    private function run_submission( $form ) {
+        $result = $form->submit();
+        $status = isset( $result['status'] ) ? $result['status'] : '';
+        if ( 'validation_failed' !== $status ) {
+            return 'mail_sent' === $status;
         }
 
-        $headers = array();
-        if ( ! empty( $from ) ) {
-            $headers[] = 'From: ' . $from;
+        // The form has a required field the chat does not ask, for example a file or quiz.
+        // The lead is saved already, so its email is sent too, unless it looks like spam.
+        $submission = WPCF7_Submission::get_instance();
+        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- hook of Contact Form 7
+        if ( ! $submission || $form->in_demo_mode() || $form->is_true( 'skip_mail' ) || apply_filters( 'wpcf7_spam', false, $submission ) ) {
+            return false;
         }
-
-        wp_mail( $to, $subject, $body, $headers );
-    }
-
-    /**
-     * Map CF7 field type to our chat field type.
-     *
-     * @param string $cf7_type The CF7 tag basetype.
-     * @return string Our field type.
-     */
-    private function map_cf7_type( $cf7_type ) {
-        $map = array(
-            'text'     => 'text',
-            'email'    => 'email',
-            'tel'      => 'tel',
-            'url'      => 'url',
-            'textarea' => 'textarea',
-            'number'   => 'number',
-            'date'     => 'date',
-            'select'   => 'select',
-            'radio'    => 'radio',
-            'checkbox' => 'checkbox',
-            'file'     => 'file',
-            'quiz'     => 'text',
-        );
-        return isset( $map[ $cf7_type ] ) ? $map[ $cf7_type ] : 'text';
+        $sent   = (bool) WPCF7_Mail::send( $form->prop( 'mail' ), 'mail' );
+        $second = $form->prop( 'mail_2' );
+        if ( $sent && ! empty( $second['active'] ) ) {
+            WPCF7_Mail::send( $second, 'mail_2' );
+        }
+        return $sent;
     }
 
     /**

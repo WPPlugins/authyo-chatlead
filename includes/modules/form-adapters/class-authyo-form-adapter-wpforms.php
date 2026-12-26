@@ -15,6 +15,31 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Authyo_Form_Adapter_WPForms {
 
     /**
+     * Kinds of fields the chat can ask: WPForms type => type in the chat.
+     */
+    const TYPES = array(
+        'text'          => 'text',
+        'name'          => 'text',
+        'email'         => 'email',
+        'phone'         => 'tel',
+        'url'           => 'url',
+        'textarea'      => 'textarea',
+        'number'        => 'number',
+        'number-slider' => 'number',
+        'date-time'     => 'date',
+        'select'        => 'select',
+        'radio'         => 'radio',
+        'checkbox'      => 'checkbox',
+        'gdpr-checkbox' => 'checkbox',
+        'address'       => 'textarea',
+    );
+
+    /**
+     * Parts of a form that are not questions.
+     */
+    const NO_QUESTION = array( 'divider', 'html', 'content', 'pagebreak', 'hidden', 'captcha', 'entry-preview', 'internal-information', 'layout', 'repeater', 'payment-total' );
+
+    /**
      * Check if WPForms is installed and active.
      *
      * @return bool
@@ -63,29 +88,18 @@ class Authyo_Form_Adapter_WPForms {
             return array();
         }
 
-        $form = get_post( $form_id );
-        if ( ! $form ) {
-            return array();
-        }
-
-        $form_data = json_decode( $form->post_content, true );
-        if ( empty( $form_data['fields'] ) ) {
-            return array();
-        }
-
         $fields = array();
 
-        foreach ( $form_data['fields'] as $wpf_field ) {
+        foreach ( $this->get_form_data( $form_id )['fields'] as $wpf_field ) {
             $type = $wpf_field['type'] ?? 'text';
 
-            // Skip unsupported field types
-            if ( in_array( $type, array( 'divider', 'html', 'pagebreak', 'captcha', 'payment-single', 'payment-multiple', 'payment-total' ), true ) ) {
+            if ( ! isset( self::TYPES[ $type ] ) || self::is_unsafe( $wpf_field ) ) {
                 continue;
             }
 
             $field = array(
                 'name'        => 'field_' . ( $wpf_field['id'] ?? 0 ),
-                'type'        => $this->map_wpforms_type( $type ),
+                'type'        => self::TYPES[ $type ],
                 'label'       => sanitize_text_field( $wpf_field['label'] ?? '' ),
                 'placeholder' => sanitize_text_field( $wpf_field['placeholder'] ?? '' ),
                 'required'    => ! empty( $wpf_field['required'] ),
@@ -101,6 +115,12 @@ class Authyo_Form_Adapter_WPForms {
                 $field['type'] = 'text';
                 $field['label'] = __( 'Name', 'authyo-chatlead' );
                 $field['bot_message'] = __( 'What is your name?', 'authyo-chatlead' );
+            }
+
+            // One box to agree to something: the visitor must see the text of the box
+            if ( 'gdpr-checkbox' === $type ) {
+                $choice               = reset( $wpf_field['choices'] );
+                $field['bot_message'] = sanitize_text_field( ! empty( $choice['label'] ) ? $choice['label'] : $field['label'] );
             }
 
             // Extract options for select, radio, checkbox
@@ -119,111 +139,200 @@ class Authyo_Form_Adapter_WPForms {
     }
 
     /**
-     * Submit data to WPForms natively.
+     * Read a published form.
      *
-     * @param int   $form_id      The WPForms form ID.
-     * @param array $data         The submitted data.
-     * @param array $field_config The field configuration.
-     * @return bool Success.
+     * @param int $form_id The WPForms form post ID.
+     * @return array Form data; 'fields' is always set.
      */
-    public function submit( $form_id, $data, $field_config ) {
-        if ( ! $this->is_available() ) {
-            return false;
+    private function get_form_data( $form_id ) {
+        $form = get_post( $form_id );
+        $data = $form && 'wpforms' === $form->post_type && 'publish' === $form->post_status ? json_decode( $form->post_content, true ) : array();
+        $data = is_array( $data ) ? $data : array();
+        if ( empty( $data['fields'] ) || ! is_array( $data['fields'] ) ) {
+            $data['fields'] = array();
         }
-
-        // Build the fields array that WPForms expects
-        $fields = array();
-        foreach ( $field_config as $field ) {
-            $wpf_id = $field['wpf_id'] ?? 0;
-            $fname  = $field['name'];
-            $value  = '';
-
-            if ( isset( $data[ $fname ] ) ) {
-                $value = sanitize_text_field( $data[ $fname ] );
-            } elseif ( isset( $data[ $field['label'] ] ) ) {
-                $value = sanitize_text_field( $data[ $field['label'] ] );
-            }
-
-            // Map from our lead data
-            $label_lower = strtolower( $field['label'] ?? '' );
-            if ( empty( $value ) ) {
-                if ( strpos( $label_lower, 'name' ) !== false && ! empty( $data['name'] ) ) {
-                    $value = sanitize_text_field( $data['name'] );
-                } elseif ( strpos( $label_lower, 'email' ) !== false && ! empty( $data['email'] ) ) {
-                    $value = sanitize_email( $data['email'] );
-                } elseif ( strpos( $label_lower, 'phone' ) !== false && ! empty( $data['phone'] ) ) {
-                    $value = sanitize_text_field( $data['phone'] );
-                } elseif ( strpos( $label_lower, 'message' ) !== false && ! empty( $data['message'] ) ) {
-                    $value = sanitize_textarea_field( $data['message'] );
-                }
-            }
-
-            if ( ! empty( $value ) ) {
-                $fields[ $wpf_id ] = array(
-                    'id'    => $wpf_id,
-                    'name'  => $field['label'] ?? $fname,
-                    'value' => $value,
-                    'type'  => $field['wpf_type'] ?? 'text',
-                );
-
-                // WPForms name field expects first/last
-                if ( ( $field['wpf_type'] ?? '' ) === 'name' ) {
-                    $name_parts = explode( ' ', $value, 2 );
-                    $fields[ $wpf_id ]['first'] = $name_parts[0] ?? '';
-                    $fields[ $wpf_id ]['last']  = $name_parts[1] ?? '';
-                }
-            }
-        }
-
-        // Get form data for WPForms hooks
-        $form_post = get_post( $form_id );
-        if ( ! $form_post ) {
-            return false;
-        }
-        $form_data = json_decode( $form_post->post_content, true );
-
-        // Try WPForms programmatic entry creation (Pro feature).
-        // wpforms()->entry may not exist in WPForms Lite (free version),
-        // so check with isset() and is_object() before calling methods.
-        $wpforms_instance = function_exists( 'wpforms' ) ? wpforms() : null;
-        if ( $wpforms_instance && isset( $wpforms_instance->entry ) && is_object( $wpforms_instance->entry ) && method_exists( $wpforms_instance->entry, 'add' ) ) {
-            $entry_data = array(
-                'form_id' => $form_id,
-                'fields'  => $fields,
-            );
-            $wpforms_instance->entry->add( $entry_data );
-        }
-
-        // Fire the completion hook so notification emails are sent
-        // WPForms signature: do_action('wpforms_process_complete', $fields, $entry, $form_data, $entry_id)
-        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPForms third-party hook
-        do_action( 'wpforms_process_complete', $fields, array(), $form_data, 0 );
-
-        return true;
+        return $data;
     }
 
     /**
-     * Map WPForms field type to our chat field type.
+     * Whether a field must not be asked in the chat.
      *
-     * @param string $wpf_type The WPForms field type.
-     * @return string Our field type.
+     * @param array $wpf_field WPForms field.
+     * @return bool
      */
-    private function map_wpforms_type( $wpf_type ) {
-        $map = array(
-            'text'     => 'text',
-            'name'     => 'text',
-            'email'    => 'email',
-            'phone'    => 'tel',
-            'url'      => 'url',
-            'textarea' => 'textarea',
-            'number'   => 'number',
-            'date-time' => 'date',
-            'select'   => 'select',
-            'radio'    => 'radio',
-            'checkbox' => 'checkbox',
-            'address'  => 'textarea',
+    private static function is_unsafe( $wpf_field ) {
+        return (bool) preg_match( '/passwor[dt]|card number|credit card|\\bcv[vc]\\b/i', isset( $wpf_field['label'] ) ? $wpf_field['label'] : '' );
+    }
+
+    /**
+     * Names of the fields that are not asked, to tell the site owner.
+     *
+     * @param int $form_id The WPForms form post ID.
+     * @return array
+     */
+    public function get_skipped_fields( $form_id ) {
+        $skipped = array();
+        foreach ( $this->is_available() ? $this->get_form_data( $form_id )['fields'] : array() as $wpf_field ) {
+            $type = isset( $wpf_field['type'] ) ? $wpf_field['type'] : 'text';
+            if ( ! in_array( $type, self::NO_QUESTION, true ) && ( ! isset( self::TYPES[ $type ] ) || self::is_unsafe( $wpf_field ) ) ) {
+                $skipped[] = sanitize_text_field( ! empty( $wpf_field['label'] ) ? $wpf_field['label'] : $type );
+            }
+        }
+        return array_unique( $skipped );
+    }
+
+    /**
+     * The answer in the form in which WPForms receives it from its own form.
+     *
+     * @param string $answer    Answer of the visitor.
+     * @param array  $wpf_field WPForms field.
+     * @return string|array
+     */
+    private static function to_wpforms_value( $answer, $wpf_field ) {
+        switch ( $wpf_field['type'] ) {
+            case 'name':
+                if ( isset( $wpf_field['format'] ) && 'simple' === $wpf_field['format'] ) {
+                    return $answer;
+                }
+                $parts = explode( ' ', $answer );
+                $last  = count( $parts ) > 1 ? array_pop( $parts ) : '';
+                return array( 'first' => implode( ' ', $parts ), 'middle' => '', 'last' => $last );
+            case 'address':
+                return array( 'address1' => $answer );
+            case 'date-time':
+                return array( 'date' => $answer );
+            case 'gdpr-checkbox':
+                $choice = reset( $wpf_field['choices'] );
+                return 'yes' === $answer ? array( ! empty( $choice['label'] ) ? $choice['label'] : $answer ) : array();
+            case 'select':
+            case 'radio':
+            case 'checkbox':
+                $values = array();
+                foreach ( isset( $wpf_field['choices'] ) ? $wpf_field['choices'] : array() as $choice ) {
+                    // With "Show Values" the form sends the value of a choice instead of its name
+                    $values[ sanitize_text_field( $choice['label'] ) ] = ! empty( $wpf_field['show_values'] ) && '' !== (string) $choice['value'] ? $choice['value'] : $choice['label'];
+                }
+                $chosen = Authyo_Module_Form_Integration::split_choices( $answer, array_map( 'strval', array_keys( $values ) ) );
+                $chosen = array_map( function ( $label ) use ( $values ) {
+                    return isset( $values[ $label ] ) ? $values[ $label ] : $label;
+                }, $chosen );
+                return 'radio' === $wpf_field['type'] ? (string) reset( $chosen ) : $chosen;
+        }
+        return $answer;
+    }
+
+    /**
+     * Send the answers through WPForms: its entry (paid version), notification
+     * emails and the plugins that listen to it.
+     *
+     * WPForms cannot run its complete form check here, because that needs its form
+     * on the page. Akismet is asked if it is on for the form.
+     *
+     * @param int   $form_id      The WPForms form ID.
+     * @param array $data         Answers, field name => text.
+     * @param array $field_config The field configuration.
+     * @return bool True if WPForms sent an email.
+     */
+    public function submit( $form_id, $data, $field_config ) {
+        $form_data = $this->is_available() ? $this->get_form_data( $form_id ) : array();
+        $process   = $this->get_part( 'process' );
+        if ( empty( $form_data['fields'] ) || ! $process ) {
+            return false;
+        }
+
+        $entry = array( 'id' => $form_id, 'fields' => array() );
+        foreach ( $form_data['fields'] as $key => $wpf_field ) {
+            $name = 'field_' . $wpf_field['id'];
+            if ( isset( $data[ $name ], self::TYPES[ $wpf_field['type'] ] ) && '' !== $data[ $name ] ) {
+                $entry['fields'][ $wpf_field['id'] ] = self::to_wpforms_value( $data[ $name ], $wpf_field );
+            }
+        }
+
+        // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- hooks of WPForms
+        $form_data          = (array) apply_filters( 'wpforms_process_before_form_data', $form_data, $entry );
+        $process->fields    = array();
+        $process->errors    = array();
+        $process->entry_id  = 0;
+        $process->form_data = $form_data;
+        foreach ( $form_data['fields'] as $wpf_field ) {
+            $id = $wpf_field['id'];
+            if ( ! isset( $entry['fields'][ $id ] ) ) {
+                continue;
+            }
+            do_action( 'wpforms_process_format_' . $wpf_field['type'], $id, $entry['fields'][ $id ], $form_data );
+            // Never lose an answer that WPForms could not read
+            if ( ! isset( $process->fields[ $id ]['value'] ) || '' === $process->fields[ $id ]['value'] ) {
+                $process->fields[ $id ] = array(
+                    'name'  => sanitize_text_field( isset( $wpf_field['label'] ) ? $wpf_field['label'] : '' ),
+                    'value' => sanitize_textarea_field( $data[ 'field_' . $id ] ),
+                    'id'    => $id,
+                    'type'  => $wpf_field['type'],
+                );
+            }
+        }
+
+        $akismet = $this->get_part( 'akismet' );
+        if ( $akismet && method_exists( $akismet, 'validate' ) && $akismet->validate( $form_data, $entry ) ) {
+            return false;
+        }
+
+        $form_data['created']    = get_post( $form_id )->post_date;
+        $form_data['entry_meta'] = array(
+            'page_url'    => esc_url_raw( (string) wp_get_raw_referer() ),
+            'page_title'  => '',
+            'page_id'     => '',
+            'url_referer' => '',
+            'user_id'     => get_current_user_id(),
         );
-        return isset( $map[ $wpf_type ] ) ? $map[ $wpf_type ] : 'text';
+        $process->fields    = apply_filters( 'wpforms_process_filter', $process->fields, $entry, $form_data );
+        $process->fields    = apply_filters( 'wpforms_process_after_filter', $process->fields, $entry, $form_data );
+        $process->form_data = $form_data;
+
+        $sent    = 0;
+        $counter = function ( $mail ) use ( &$sent ) {
+            ++$sent;
+            return $mail;
+        };
+        $failure = function () use ( &$sent ) {
+            --$sent;
+        };
+        // WordPress before 5.9 only reports emails that fail, so there every email counts until it does
+        $old_wp = version_compare( get_bloginfo( 'version' ), '5.9', '<' );
+        if ( $old_wp ) {
+            add_filter( 'wp_mail', $counter );
+            add_action( 'wp_mail_failed', $failure );
+        } else {
+            add_action( 'wp_mail_succeeded', $counter );
+        }
+        $entry_id = $process->entry_save( $process->fields, $entry, $form_id, $form_data );
+        $process->entry_email( $process->fields, $entry, $form_data, $entry_id, 'entry' );
+        remove_filter( 'wp_mail', $counter );
+        remove_action( 'wp_mail_failed', $failure );
+        remove_action( 'wp_mail_succeeded', $counter );
+
+        do_action( 'wpforms_process_complete', $process->fields, $entry, $form_data, $entry_id );
+        do_action( "wpforms_process_complete_{$form_id}", $process->fields, $entry, $form_data, $entry_id );
+        // phpcs:enable
+
+        return $sent > 0;
+    }
+
+    /**
+     * Get a part of WPForms, in new and older versions.
+     *
+     * @param string $name Name of the part.
+     * @return object|null
+     */
+    private function get_part( $name ) {
+        $wpforms = wpforms();
+        if ( method_exists( $wpforms, 'obj' ) ) {
+            $part = $wpforms->obj( $name );
+        } elseif ( method_exists( $wpforms, 'get' ) ) {
+            $part = $wpforms->get( $name );
+        } else {
+            $part = isset( $wpforms->$name ) ? $wpforms->$name : null;
+        }
+        return is_object( $part ) ? $part : null;
     }
 
     /**

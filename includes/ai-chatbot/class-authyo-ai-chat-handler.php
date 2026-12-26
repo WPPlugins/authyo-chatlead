@@ -49,6 +49,44 @@ class Authyo_AI_Chat_Handler {
      * }
      */
     public function handle_message( $user_message, $history = array() ) {
+        $prepared = $this->prepare( $user_message, $history );
+        if ( isset( $prepared['result'] ) ) {
+            return $prepared['result'];
+        }
+
+        // Call the AI provider
+        $reply = $this->provider->chat( $prepared['messages'], $prepared['system_prompt'], $prepared['options'] );
+
+        // Log token usage for analytics
+        self::log_provider_usage( $this->provider );
+
+        Authyo_AI_Utils::set_last_error( is_wp_error( $reply ) ? $reply : null );
+        if ( is_wp_error( $reply ) ) {
+            return array(
+                'reply'       => $this->get_error_message( $reply ),
+                'from_kb'     => false,
+                'is_fallback' => true,
+                'error'       => true,
+                'error_debug' => $this->get_error_debug( $reply ),
+            );
+        }
+
+        return array(
+            'reply'       => $reply,
+            'from_kb'     => $prepared['from_kb'],
+            'is_fallback' => $this->finish( $user_message, $prepared, $reply ),
+            'error'       => false,
+        );
+    }
+
+    /**
+     * Find an answer that needs no new AI text (a fixed or saved one), or prepare the question for the AI.
+     *
+     * @param string $user_message The visitor's question.
+     * @param array  $history      Previous messages.
+     * @return array 'result' with the answer, or messages, system_prompt, options, from_kb, cache and chunk_ids.
+     */
+    public function prepare( $user_message, $history = array() ) {
         // ===== Step 1: Check Parameters (instant, zero tokens) =====
         $parameters = new Authyo_AI_Parameters();
         $param_match = $parameters->match( $user_message );
@@ -58,7 +96,7 @@ class Authyo_AI_Chat_Handler {
 
             if ( $param_response['use_ai'] && $this->provider->is_configured() ) {
                 // Use AI to format the parameter value into a natural response (minimal tokens)
-                $format_prompt = "You are a helpful assistant for \"" . get_bloginfo( 'name' ) . "\". "
+                $format_prompt = "You are a helpful assistant for \"" . Authyo_AI_Utils::get_site_name() . "\". "
                     . "The visitor asked: \"" . $user_message . "\"\n\n"
                     . "Answer using ONLY this information:\n" . $param_response['response'] . "\n\n"
                     . "Be concise, friendly, and natural. Do not add information beyond what is provided.";
@@ -70,30 +108,31 @@ class Authyo_AI_Chat_Handler {
                 );
 
                 // Log token usage for parameter formatting
-                $this->log_provider_usage( 'parameter_format' );
+                self::log_provider_usage( $this->provider, 'parameter_format' );
 
                 if ( ! is_wp_error( $reply ) ) {
-                    return array(
+                    return array( 'result' => array(
                         'reply'       => $reply,
                         'from_kb'     => false,
                         'is_fallback' => false,
                         'error'       => false,
                         'source'      => 'parameter',
                         'param_name'  => $param_match['name'],
-                    );
+                    ) );
                 }
                 // If AI formatting fails, fall through to raw response
             }
 
             // Return raw parameter response (no AI call at all)
-            return array(
+            Authyo_Module_Usage_Tracker::count_free_answer( 'parameter' );
+            return array( 'result' => array(
                 'reply'       => $param_response['response'],
                 'from_kb'     => false,
                 'is_fallback' => false,
                 'error'       => false,
                 'source'      => 'parameter',
                 'param_name'  => $param_match['name'],
-            );
+            ) );
         }
 
         // ===== Step 2: Search Knowledge Base =====
@@ -101,27 +140,31 @@ class Authyo_AI_Chat_Handler {
 
         $has_context = ! empty( $chunks );
 
-        // Check response cache first (only for single questions without long history)
-        $cache = new Authyo_AI_Response_Cache();
+        // Use saved answers only for a first question. A later answer can depend on what
+        // this visitor wrote before, so it must never be shown to somebody else.
+        $cache = empty( $history ) ? new Authyo_AI_Response_Cache() : null;
         $chunk_ids = array();
         foreach ( $chunks as $c ) {
             $chunk_ids[] = isset( $c['id'] ) ? (int) $c['id'] : 0;
         }
-        $cached_reply = $cache->get( $user_message, $chunk_ids );
-        if ( $cached_reply !== null && count( $history ) <= 2 ) {
+        $cached_reply = $cache ? $cache->get( $user_message, $chunk_ids ) : null;
+        if ( $cached_reply !== null ) {
             // Serve cached response
-            $is_fallback = $this->detect_fallback( $cached_reply );
-            return array(
+            $is_fallback = self::detect_fallback( $cached_reply );
+            if ( $is_fallback ) {
+                ( new Authyo_AI_Fallback_Tracker() )->track( $user_message ); // Asked once more
+            }
+            return array( 'result' => array(
                 'reply'       => $cached_reply,
                 'from_kb'     => $has_context,
                 'is_fallback' => $is_fallback,
                 'error'       => false,
                 'cached'      => true,
-            );
+            ) );
         }
 
         // Build the system prompt
-        $system_prompt = $this->build_system_prompt( $chunks );
+        $system_prompt = self::build_system_prompt( $chunks );
 
         // Build conversation messages
         $messages = array();
@@ -141,33 +184,35 @@ class Authyo_AI_Chat_Handler {
             'content' => $user_message,
         );
 
-        // Get AI options from settings
-        $options = array(
-            'max_tokens'  => (int) get_option( 'authyo_ai_max_tokens', 1024 ),
-            'temperature' => (float) get_option( 'authyo_ai_temperature', 0.7 ),
+        return array(
+            'messages'      => $messages,
+            'system_prompt' => $system_prompt,
+            'options'       => array(
+                'max_tokens'  => (int) get_option( 'authyo_ai_max_tokens', 1024 ),
+                'temperature' => (float) get_option( 'authyo_ai_temperature', 0.7 ),
+            ),
+            'from_kb'       => $has_context,
+            'cache'         => $cache,
+            'chunk_ids'     => $chunk_ids,
         );
+    }
 
-        // Call the AI provider
-        $reply = $this->provider->chat( $messages, $system_prompt, $options );
-
-        // Log token usage for analytics
-        $this->log_provider_usage( 'chat' );
-
-        if ( is_wp_error( $reply ) ) {
-            return array(
-                'reply'       => $this->get_error_message( $reply ),
-                'from_kb'     => false,
-                'is_fallback' => true,
-                'error'       => true,
-                'error_debug' => $this->get_error_debug( $reply ),
-            );
+    /**
+     * Keep a new answer of the AI, and note a question it could not answer.
+     *
+     * @param string $user_message The visitor's question.
+     * @param array  $prepared     Result of prepare().
+     * @param string $reply        The AI's reply.
+     * @param bool   $complete     False when the answer was cut off: it is not used again.
+     * @return bool Whether the AI had no answer.
+     */
+    public function finish( $user_message, $prepared, $reply, $complete = true ) {
+        if ( $prepared['cache'] && $complete ) {
+            $prepared['cache']->set( $user_message, $prepared['chunk_ids'], $reply );
         }
 
-        // Cache the response for future identical queries
-        $cache->set( $user_message, $chunk_ids, $reply );
-
         // Check if the AI indicated it couldn't find an answer
-        $is_fallback = $this->detect_fallback( $reply );
+        $is_fallback = self::detect_fallback( $reply );
 
         // Track fallback questions for KB gap analysis
         if ( $is_fallback ) {
@@ -175,34 +220,20 @@ class Authyo_AI_Chat_Handler {
             $tracker->track( $user_message );
         }
 
-        if ( $is_fallback && ! $has_context ) {
-            // No KB content matched and AI couldn't answer
-            return array(
-                'reply'       => $reply,
-                'from_kb'     => false,
-                'is_fallback' => true,
-                'error'       => false,
-            );
-        }
-
-        return array(
-            'reply'       => $reply,
-            'from_kb'     => $has_context,
-            'is_fallback' => $is_fallback,
-            'error'       => false,
-        );
+        return $is_fallback;
     }
 
     /**
      * Build the system prompt with knowledge base context.
      *
+     * Public so streamed answers use the same prompt.
+     *
      * @param array $chunks Relevant KB chunks.
      * @return string
      */
-    private function build_system_prompt( $chunks ) {
-        $site_name   = get_bloginfo( 'name' );
+    public static function build_system_prompt( $chunks ) {
+        $site_name   = Authyo_AI_Utils::get_site_name();
         $custom_instructions = get_option( 'authyo_ai_system_instructions', '' );
-        $fallback_message    = get_option( 'authyo_ai_fallback_message', '' );
 
         $prompt = "You are a helpful customer support assistant for \"{$site_name}\". ";
         $prompt .= "Your role is to answer visitor questions accurately and professionally.\n\n";
@@ -255,7 +286,7 @@ class Authyo_AI_Chat_Handler {
      * @param string $reply The AI's reply.
      * @return bool
      */
-    private function detect_fallback( $reply ) {
+    public static function detect_fallback( $reply ) {
         // Check for the explicit fallback marker (primary detection method)
         if ( strpos( $reply, '[FALLBACK]' ) !== false ) {
             return true;
@@ -352,10 +383,11 @@ class Authyo_AI_Chat_Handler {
      * Reads the usage data captured by the provider and writes it
      * to the usage log via Authyo_Module_Usage_Tracker.
      *
-     * @param string $request_type The type of request ('chat', 'parameter_format', 'test').
+     * @param Authyo_AI_Provider $provider     The AI provider.
+     * @param string             $request_type The type of request ('chat', 'parameter_format', 'test').
      */
-    private function log_provider_usage( $request_type = 'chat' ) {
-        $usage = $this->provider->get_last_usage();
+    public static function log_provider_usage( $provider, $request_type = 'chat' ) {
+        $usage = $provider->get_last_usage();
         if ( empty( $usage ) || empty( $usage['total_tokens'] ) ) {
             return;
         }
@@ -366,8 +398,8 @@ class Authyo_AI_Chat_Handler {
 
         $tracker = new Authyo_Module_Usage_Tracker();
         $tracker->log_usage( array(
-            'provider'          => $this->provider->get_slug(),
-            'model'             => $this->provider->get_model(),
+            'provider'          => $provider->get_slug(),
+            'model'             => $provider->get_model(),
             'prompt_tokens'     => $usage['prompt_tokens'],
             'completion_tokens' => $usage['completion_tokens'],
             'total_tokens'      => $usage['total_tokens'],

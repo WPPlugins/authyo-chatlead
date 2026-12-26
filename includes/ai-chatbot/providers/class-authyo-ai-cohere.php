@@ -15,90 +15,52 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Authyo_AI_Cohere extends Authyo_AI_Provider {
 
-    protected $name = 'Cohere';
-    protected $slug = 'cohere';
+    protected $name          = 'Cohere';
+    protected $slug          = 'cohere';
+    protected $default_model = 'command-r-08-2024';
 
-    private $api_base = 'https://api.cohere.com/v2';
+    protected $replaced_models = array(
+        'command-a-08-2025' => 'command-a-03-2025',
+        'command-light' => 'command-r-08-2024',
+    );
 
     /**
-     * Get available Cohere models.
+     * Get available models. The first one is used when the provider is chosen.
      *
      * @return array
      */
     public function get_available_models() {
         return array(
-            'command-a-08-2025'  => 'Command A (Most capable)',
-            'command-r-plus-08-2024' => 'Command R+ (Powerful, RAG-optimized)',
-            'command-r-08-2024'      => 'Command R (Fast, affordable)',
-            'command-light'          => 'Command Light (Fastest)',
+            'command-r-08-2024' => 'Command R (Balanced)',
+            'command-r7b-12-2024' => 'Command R7B (Fastest, cheapest)',
+            'command-r-plus-08-2024' => 'Command R+ (Powerful)',
+            'command-a-03-2025' => 'Command A (Most capable)',
         );
     }
 
-    /**
-     * Send a chat request to Cohere API.
-     *
-     * @param array  $messages     Array of message objects.
-     * @param string $system_prompt System prompt with context.
-     * @param array  $options      Additional options.
-     * @return string|WP_Error
-     */
-    public function chat( $messages, $system_prompt = '', $options = array() ) {
-        if ( ! $this->is_configured() ) {
-            return new WP_Error( 'not_configured', __( 'Cohere API key is not configured.', 'authyo-chatlead' ) );
-        }
-
-        $model       = ! empty( $this->model ) ? $this->model : 'command-r-08-2024';
-        $max_tokens  = isset( $options['max_tokens'] ) ? (int) $options['max_tokens'] : 1024;
-        $temperature = isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7;
-
-        // Build Cohere v2 chat format
-        $api_messages = array();
-
+    protected function build_request( $messages, $system_prompt, $max_tokens, $temperature ) {
         if ( ! empty( $system_prompt ) ) {
-            $api_messages[] = array( 'role' => 'system', 'content' => $system_prompt );
+            array_unshift( $messages, array( 'role' => 'system', 'content' => $system_prompt ) );
         }
-
-        foreach ( $messages as $msg ) {
-            $role = sanitize_text_field( $msg['role'] );
-            $api_messages[] = array(
-                'role'    => $role,
-                'content' => $msg['content'],
-            );
-        }
-
-        $body = array(
-            'model'       => $model,
-            'messages'    => $api_messages,
-            'max_tokens'  => $max_tokens,
-            'temperature' => $temperature,
+        return array(
+            'url'     => 'https://api.cohere.com/v2/chat', // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- The site owner chooses the provider and uses their own key; the WordPress AI Client needs WordPress 7.0, this plugin supports 5.5
+            'headers' => array( 'Authorization' => 'Bearer ' . $this->api_key ),
+            'body'    => array(
+                'model'       => $this->model,
+                'messages'    => $messages,
+                'max_tokens'  => $max_tokens,
+                'temperature' => min( 1, $temperature ),
+            ),
         );
+    }
 
-        $headers = array(
-            'Authorization' => 'Bearer ' . $this->api_key,
-        );
+    protected function read_reply( $response ) {
+        return $this->join_text( isset( $response['message']['content'] ) ? $response['message']['content'] : '' );
+    }
 
-        $response = $this->make_request( $this->api_base . '/chat', $body, $headers );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
-        }
-
-        // Capture token usage from response (Cohere uses usage.tokens)
-        if ( isset( $response['usage']['tokens'] ) ) {
-            $prompt     = isset( $response['usage']['tokens']['input_tokens'] ) ? (int) $response['usage']['tokens']['input_tokens'] : 0;
-            $completion = isset( $response['usage']['tokens']['output_tokens'] ) ? (int) $response['usage']['tokens']['output_tokens'] : 0;
-            $this->last_usage = array(
-                'prompt_tokens'     => $prompt,
-                'completion_tokens' => $completion,
-                'total_tokens'      => $prompt + $completion,
-            );
-        }
-
-        // Cohere v2 returns { message: { content: [{ text: "..." }] } }
-        if ( isset( $response['message']['content'][0]['text'] ) ) {
-            return trim( $response['message']['content'][0]['text'] );
-        }
-
-        return new WP_Error( 'invalid_response', __( 'Unexpected response from Cohere.', 'authyo-chatlead' ) );
+    protected function read_usage( $response ) {
+        return isset( $response['usage']['tokens']['input_tokens'], $response['usage']['tokens']['output_tokens'] )
+            ? array( $response['usage']['tokens']['input_tokens'], $response['usage']['tokens']['output_tokens'] )
+            : null;
     }
 }

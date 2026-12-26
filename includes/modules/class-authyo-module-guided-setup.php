@@ -1,9 +1,8 @@
 <?php
 /**
- * Guided Setup Popup Module.
+ * Guided setup: the most important settings one after the other, in a dialog on the dashboard.
  *
- * Renders a step-by-step popup wizard on the dashboard that walks users
- * through the complete plugin configuration in one guided flow.
+ * Every step saves the same options as the Settings page, with the same checks.
  *
  * @since      1.1.0
  * @package    Authyo_ChatLead
@@ -15,6 +14,22 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Authyo_Module_Guided_Setup {
+
+    const NONCE = 'authyo_guided_setup';
+
+    /**
+     * Options saved by each step. The provider comes before its key.
+     */
+    const OPTIONS = array(
+        'mode'      => array( 'authyo_ai_chat_mode' ),
+        'ai'        => array( 'authyo_ai_provider', 'authyo_ai_model', 'authyo_ai_api_key' ),
+        'knowledge' => array(),
+        'form'      => array(),
+        'email'     => array( 'authyo_chatlead_enable_email', 'authyo_chatlead_email_to' ),
+        'otp'       => array( 'authyo_chatlead_app_id', 'authyo_chatlead_client_id', 'authyo_chatlead_client_secret' ),
+        'look'      => array( 'authyo_ai_widget_title', 'authyo_ai_welcome_message', 'authyo_chatlead_lead_welcome', 'authyo_ai_widget_position', 'authyo_chatlead_theme_color' ),
+        'finish'    => array( 'authyo_ai_enable_widget', 'authyo_ai_prune_days' ),
+    );
 
     private $plugin_name;
     private $version;
@@ -31,826 +46,461 @@ class Authyo_Module_Guided_Setup {
      */
     public function init( $loader ) {
         $loader->add_action( 'admin_enqueue_scripts', $this, 'enqueue_assets' );
-        $loader->add_action( 'admin_footer', $this, 'render_popup' );
+        $loader->add_action( 'admin_footer', $this, 'render_dialog' );
+        $loader->add_action( 'admin_notices', $this, 'render_welcome_notice' );
         $loader->add_action( 'authyo_dashboard_setup_button', $this, 'render_button' );
         $loader->add_action( 'wp_ajax_authyo_guided_setup_save', $this, 'ajax_save' );
-        $loader->add_action( 'wp_ajax_authyo_guided_setup_test', $this, 'ajax_test' );
     }
 
     /**
-     * Enqueue CSS + JS only on the dashboard page.
+     * Names of the steps, and the chat modes that have them.
+     *
+     * @return array
+     */
+    private function get_steps() {
+        return array(
+            'mode'      => array( __( 'Chat mode', 'authyo-chatlead' ), '' ),
+            'ai'        => array( __( 'AI provider', 'authyo-chatlead' ), 'unified ai_only' ),
+            'knowledge' => array( __( 'Knowledge', 'authyo-chatlead' ), 'unified ai_only' ),
+            'form'      => array( __( 'Questions', 'authyo-chatlead' ), 'unified lead_only' ),
+            'email'     => array( __( 'Email', 'authyo-chatlead' ), 'unified lead_only' ),
+            'otp'       => array( __( 'Codes (OTP)', 'authyo-chatlead' ), 'unified lead_only' ),
+            'look'      => array( __( 'Look', 'authyo-chatlead' ), '' ),
+            'finish'    => array( __( 'Finish', 'authyo-chatlead' ), '' ),
+        );
+    }
+
+    /**
+     * Load the script and styles on the dashboard only.
      */
     public function enqueue_assets( $hook ) {
         if ( 'toplevel_page_' . $this->plugin_name !== $hook ) {
             return;
         }
-
-        wp_enqueue_style(
-            'authyo-guided-setup',
-            AUTHYO_CHATLEAD_URL . 'admin/css/authyo-guided-setup.css',
-            array(),
-            $this->version
-        );
-
-        wp_enqueue_script(
-            'authyo-guided-setup',
-            AUTHYO_CHATLEAD_URL . 'admin/js/authyo-guided-setup.js',
-            array( 'jquery' ),
-            $this->version,
-            true
-        );
-
-        // Gather current state for pre-population
-        $form_config = get_option( 'authyo_chatlead_form_config', array() );
-        $fields      = isset( $form_config['fields'] ) ? $form_config['fields'] : array();
-
+        wp_enqueue_style( 'authyo-guided-setup', AUTHYO_CHATLEAD_URL . 'admin/css/authyo-guided-setup.css', array(), $this->version );
+        wp_enqueue_script( 'authyo-guided-setup', AUTHYO_CHATLEAD_URL . 'admin/js/authyo-guided-setup.js', array( 'jquery' ), $this->version, true );
         wp_localize_script( 'authyo-guided-setup', 'authyoGuidedSetup', array(
-            'ajaxUrl'      => admin_url( 'admin-ajax.php' ),
-            'restUrl'      => esc_url_raw( rest_url( 'authyo-chatlead/v1/' ) ),
-            'restNonce'    => wp_create_nonce( 'wp_rest' ),
-            'nonce'        => wp_create_nonce( 'authyo_guided_setup' ),
-            'providers'    => $this->get_providers(),
-            'models'       => $this->get_all_models(),
-            'currentMode'  => get_option( 'authyo_ai_chat_mode', 'unified' ),
-            'currentProvider' => get_option( 'authyo_ai_provider', '' ),
-            'currentModel' => get_option( 'authyo_ai_model', '' ),
-            'hasApiKey'    => ! empty( get_option( 'authyo_ai_api_key', '' ) ),
-            'hasOtpCreds'  => ! empty( get_option( 'authyo_chatlead_app_id', '' ) ) && ! empty( get_option( 'authyo_chatlead_client_id', '' ) ),
-            'formFields'   => $fields,
-            'widgetTitle'  => get_option( 'authyo_ai_widget_title', '' ),
-            'welcomeMsg'   => get_option( 'authyo_ai_welcome_message', '' ),
-            'themeColor'   => get_option( 'authyo_chatlead_theme_color', '#0073aa' ),
-            'widgetPos'    => get_option( 'authyo_ai_widget_position', 'bottom-right' ),
-            'widgetOn'     => (bool) get_option( 'authyo_ai_enable_widget', false ),
-            'dashboardUrl' => admin_url( 'admin.php?page=' . $this->plugin_name ),
-            'i18n'         => array(
-                'saving'          => __( 'Saving...', 'authyo-chatlead' ),
-                'saved'           => __( 'Saved!', 'authyo-chatlead' ),
-                'error'           => __( 'Error saving. Please try again.', 'authyo-chatlead' ),
-                'testing'         => __( 'Testing...', 'authyo-chatlead' ),
-                'test_ok'         => __( 'Connection successful!', 'authyo-chatlead' ),
-                'test_fail'       => __( 'Connection failed. Check your API key.', 'authyo-chatlead' ),
-                'select_mode'     => __( 'Please select a chat mode.', 'authyo-chatlead' ),
-                'select_provider' => __( 'Please select an AI provider.', 'authyo-chatlead' ),
-                'enter_api_key'   => __( 'Please enter your API key.', 'authyo-chatlead' ),
-                'finish_msg'      => __( 'Setup complete! Your chatbot is ready.', 'authyo-chatlead' ),
-                'step'            => __( 'Step', 'authyo-chatlead' ),
-                'of'              => __( 'of', 'authyo-chatlead' ),
+            'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
+            'nonce'     => wp_create_nonce( self::NONCE ),
+            'restUrl'   => esc_url_raw( rest_url( 'authyo-chatlead/v1/' ) ),
+            'restNonce' => wp_create_nonce( 'wp_rest' ),
+            'providers' => Authyo_AI_Utils::get_providers(),
+            'i18n'      => array(
+                'next'      => __( 'Save and continue', 'authyo-chatlead' ),
+                'finish'    => __( 'Finish', 'authyo-chatlead' ),
+                'saving'    => __( 'Saving...', 'authyo-chatlead' ),
+                'testing'   => __( 'Testing...', 'authyo-chatlead' ),
+                'sending'   => __( 'Sending...', 'authyo-chatlead' ),
+                'failed'    => __( 'That did not work. Please try again.', 'authyo-chatlead' ),
+                /* translators: %s: AI provider */
+                'get_key'   => __( 'Get a key from %s', 'authyo-chatlead' ),
+                /* translators: %s: AI provider */
+                'need_key'  => __( 'Please enter your key for %s, or choose "I will add this later".', 'authyo-chatlead' ),
+                'code_sent' => __( 'The code was sent. Enter it below.', 'authyo-chatlead' ),
+                'code_ok'   => __( 'The code is right. Your keys work.', 'authyo-chatlead' ),
             ),
         ) );
     }
 
     /**
-     * Render the "Help me in setup" button (hooked into the dashboard).
+     * After activation, tell the owner on the Plugins screen where to start.
      */
-    public function render_button() {
+    public function render_welcome_notice() {
+        $screen = get_current_screen();
+        if ( ! $screen || 'plugins' !== $screen->id || ! current_user_can( 'manage_options' )
+            || get_option( 'authyo_ai_wizard_completed' ) || get_option( 'authyo_ai_enable_widget' ) ) {
+            return;
+        }
         ?>
-        <button type="button" id="authyo-open-guided-setup" class="authyo-guided-setup-btn">
-            <span class="authyo-guided-setup-btn-icon">&#9881;</span>
-            <?php esc_html_e( 'Help me in Setup', 'authyo-chatlead' ); ?>
-        </button>
+        <div class="notice notice-info is-dismissible">
+            <p>
+                <?php esc_html_e( 'Authyo ChatLead is active, but your chat is not shown yet.', 'authyo-chatlead' ); ?>
+                <a href="<?php echo esc_url( Authyo_Admin_Pages::url( '', array(), 'guided-setup' ) ); ?>"><?php esc_html_e( 'Set it up now', 'authyo-chatlead' ); ?></a>
+            </p>
+        </div>
         <?php
     }
 
     /**
-     * Render the full popup HTML in admin_footer (only on dashboard page).
+     * Button on the dashboard.
      */
-    public function render_popup() {
+    public function render_button() {
+        $first = ! get_option( 'authyo_ai_wizard_completed' );
+        ?>
+        <button type="button" id="authyo-open-guided-setup" class="button<?php echo $first ? ' button-primary' : ''; ?>"><?php esc_html_e( 'Guided setup', 'authyo-chatlead' ); ?></button>
+        <?php
+    }
+
+    /**
+     * Print the dialog in the footer of the dashboard.
+     */
+    public function render_dialog() {
         $screen = get_current_screen();
         if ( ! $screen || 'toplevel_page_' . $this->plugin_name !== $screen->id ) {
             return;
         }
-
-        $mode       = get_option( 'authyo_ai_chat_mode', 'unified' );
-        $provider   = get_option( 'authyo_ai_provider', '' );
-        $has_key    = ! empty( get_option( 'authyo_ai_api_key', '' ) );
-        $has_otp    = ! empty( get_option( 'authyo_chatlead_app_id', '' ) );
-        $form_cfg   = get_option( 'authyo_chatlead_form_config', array() );
-        $fields     = isset( $form_cfg['fields'] ) ? $form_cfg['fields'] : $this->get_default_fields();
-        $widget_on  = (bool) get_option( 'authyo_ai_enable_widget', false );
-        $providers  = $this->get_providers();
         ?>
-
-        <!-- Guided Setup Popup Overlay -->
-        <div id="authyo-gs-overlay" class="authyo-gs-overlay" style="display:none;">
-            <div class="authyo-gs-modal">
-
-                <!-- Header -->
-                <div class="authyo-gs-header">
-                    <div class="authyo-gs-header-left">
-                        <span class="authyo-gs-logo">Authyo</span>
-                        <span class="authyo-gs-header-title"><?php esc_html_e( 'Guided Setup', 'authyo-chatlead' ); ?></span>
-                    </div>
-                    <button type="button" class="authyo-gs-close" aria-label="<?php esc_attr_e( 'Close', 'authyo-chatlead' ); ?>">&times;</button>
+        <dialog id="authyo-guided-setup" class="authyo-gs authyo-admin-wrap" aria-labelledby="authyo-gs-title">
+            <div class="authyo-gs-head">
+                <h1 id="authyo-gs-title"><?php esc_html_e( 'Guided setup', 'authyo-chatlead' ); ?></h1>
+                <button type="button" class="button" id="authyo-gs-close"><?php esc_html_e( 'Close', 'authyo-chatlead' ); ?></button>
+            </div>
+            <p class="description" id="authyo-gs-hint"><?php esc_html_e( 'Each step is saved when you continue. You can close this at any time and go on later.', 'authyo-chatlead' ); ?></p>
+            <ol class="authyo-gs-progress">
+                <?php foreach ( $this->get_steps() as $id => $step ) : ?>
+                    <li data-progress="<?php echo esc_attr( $id ); ?>" data-modes="<?php echo esc_attr( $step[1] ); ?>"><?php echo esc_html( $step[0] ); ?></li>
+                <?php endforeach; ?>
+            </ol>
+            <form id="authyo-gs-form" novalidate>
+                <?php foreach ( array_keys( $this->get_steps() ) as $id ) : ?>
+                    <fieldset data-step="<?php echo esc_attr( $id ); ?>" hidden disabled>
+                        <?php call_user_func( array( $this, 'step_' . $id ) ); ?>
+                    </fieldset>
+                <?php endforeach; ?>
+                <p id="authyo-gs-error" class="authyo-gs-error" role="alert"></p>
+                <div class="authyo-gs-actions">
+                    <button type="button" class="button" id="authyo-gs-back"><?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
+                    <button type="button" class="button" id="authyo-gs-skip"><?php esc_html_e( 'I will add this later', 'authyo-chatlead' ); ?></button>
+                    <button type="submit" class="button button-primary" id="authyo-gs-next"></button>
                 </div>
-
-                <!-- Progress Bar -->
-                <div class="authyo-gs-progress" id="authyo-gs-progress">
-                    <!-- Populated by JS based on applicable steps -->
-                </div>
-
-                <!-- Step Container -->
-                <div class="authyo-gs-body">
-
-                    <!-- ============ STEP 1: Chat Mode ============ -->
-                    <div class="authyo-gs-step" data-step="1">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Choose Your Chat Mode', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'How do you want your chatbot to work? You can change this anytime.', 'authyo-chatlead' ); ?></p>
-                        </div>
-                        <div class="authyo-gs-mode-grid">
-                            <label class="authyo-gs-mode-card" data-mode="unified">
-                                <input type="radio" name="gs_mode" value="unified" <?php checked( $mode, 'unified' ); ?>>
-                                <div class="authyo-gs-mode-inner">
-                                    <div class="authyo-gs-mode-icon">&#129302;&#128172;</div>
-                                    <div class="authyo-gs-mode-name"><?php esc_html_e( 'Unified', 'authyo-chatlead' ); ?></div>
-                                    <div class="authyo-gs-mode-desc"><?php esc_html_e( 'AI chatbot + lead capture in one widget. Best for most sites.', 'authyo-chatlead' ); ?></div>
-                                    <span class="authyo-gs-badge-recommended"><?php esc_html_e( 'Recommended', 'authyo-chatlead' ); ?></span>
-                                </div>
-                            </label>
-                            <label class="authyo-gs-mode-card" data-mode="ai_only">
-                                <input type="radio" name="gs_mode" value="ai_only" <?php checked( $mode, 'ai_only' ); ?>>
-                                <div class="authyo-gs-mode-inner">
-                                    <div class="authyo-gs-mode-icon">&#129302;</div>
-                                    <div class="authyo-gs-mode-name"><?php esc_html_e( 'AI Only', 'authyo-chatlead' ); ?></div>
-                                    <div class="authyo-gs-mode-desc"><?php esc_html_e( 'AI-powered Q&A chatbot without lead forms.', 'authyo-chatlead' ); ?></div>
-                                </div>
-                            </label>
-                            <label class="authyo-gs-mode-card" data-mode="lead_only">
-                                <input type="radio" name="gs_mode" value="lead_only" <?php checked( $mode, 'lead_only' ); ?>>
-                                <div class="authyo-gs-mode-inner">
-                                    <div class="authyo-gs-mode-icon">&#128172;</div>
-                                    <div class="authyo-gs-mode-name"><?php esc_html_e( 'Lead Only', 'authyo-chatlead' ); ?></div>
-                                    <div class="authyo-gs-mode-desc"><?php esc_html_e( 'Conversational lead capture form, no AI needed.', 'authyo-chatlead' ); ?></div>
-                                </div>
-                            </label>
-                        </div>
-                        <div class="authyo-gs-error" id="authyo-gs-err-1"></div>
-                        <div class="authyo-gs-actions">
-                            <span></span>
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="1"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 2: AI Provider ============ -->
-                    <div class="authyo-gs-step" data-step="2" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Connect Your AI Provider', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Select a provider and enter your API key. It will be encrypted before storage.', 'authyo-chatlead' ); ?></p>
-                        </div>
-                        <div class="authyo-gs-provider-grid">
-                            <?php foreach ( $providers as $slug => $info ) : ?>
-                            <label class="authyo-gs-provider-card">
-                                <input type="radio" name="gs_provider" value="<?php echo esc_attr( $slug ); ?>" <?php checked( $provider, $slug ); ?>>
-                                <div class="authyo-gs-provider-inner">
-                                    <span class="authyo-gs-provider-icon"><?php echo esc_html( $info['icon'] ); ?></span>
-                                    <span class="authyo-gs-provider-name"><?php echo esc_html( $info['name'] ); ?></span>
-                                </div>
-                            </label>
-                            <?php endforeach; ?>
-                        </div>
-                        <div class="authyo-gs-field" id="authyo-gs-model-row" style="display:none;">
-                            <label><?php esc_html_e( 'Model', 'authyo-chatlead' ); ?></label>
-                            <select id="authyo-gs-model"></select>
-                        </div>
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'API Key', 'authyo-chatlead' ); ?></label>
-                            <div class="authyo-gs-key-row">
-                                <input type="password" id="authyo-gs-api-key" placeholder="sk-..." autocomplete="off">
-                                <button type="button" id="authyo-gs-toggle-key" class="authyo-gs-btn-sm"><?php esc_html_e( 'Show', 'authyo-chatlead' ); ?></button>
-                            </div>
-                            <?php if ( $has_key ) : ?>
-                            <p class="authyo-gs-hint authyo-gs-key-set">&#10003; <?php esc_html_e( 'API key already saved. Leave blank to keep it.', 'authyo-chatlead' ); ?></p>
-                            <?php endif; ?>
-                            <p class="authyo-gs-hint" id="authyo-gs-provider-link"></p>
-                        </div>
-                        <div class="authyo-gs-test-row">
-                            <button type="button" id="authyo-gs-test-btn" class="authyo-gs-btn-sm authyo-gs-btn-outline"><?php esc_html_e( 'Test Connection', 'authyo-chatlead' ); ?></button>
-                            <span id="authyo-gs-test-result"></span>
-                        </div>
-                        <div class="authyo-gs-error" id="authyo-gs-err-2"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="2">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="2"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 3: Knowledge Base ============ -->
-                    <div class="authyo-gs-step" data-step="3" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Add Knowledge Base Content', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Give your AI some knowledge about your business. You can add more later.', 'authyo-chatlead' ); ?></p>
-                        </div>
-
-                        <?php
-                        // Show existing KB sources
-                        $kb_sources = array();
-                        if ( class_exists( 'Authyo_AI_Knowledge_Base' ) ) {
-                            $kb = new Authyo_AI_Knowledge_Base();
-                            $kb_sources = $kb->get_sources();
-                        }
-                        if ( ! empty( $kb_sources ) ) :
-                        ?>
-                        <div class="authyo-gs-kb-existing">
-                            <h3><?php esc_html_e( 'Current Knowledge Base', 'authyo-chatlead' ); ?></h3>
-                            <div class="authyo-gs-kb-list">
-                                <?php foreach ( $kb_sources as $src ) :
-                                    $icon = ( $src['source_type'] === 'url' ) ? '&#127760;' : '&#128196;';
-                                    $words = isset( $src['total_words'] ) ? (int) $src['total_words'] : 0;
-                                    $chunks = isset( $src['chunk_count'] ) ? (int) $src['chunk_count'] : 0;
-                                ?>
-                                <div class="authyo-gs-kb-item">
-                                    <span class="authyo-gs-kb-item-icon"><?php echo wp_kses( $icon, array() ); ?></span>
-                                    <div class="authyo-gs-kb-item-info">
-                                        <span class="authyo-gs-kb-item-title"><?php echo esc_html( $src['source_title'] ); ?></span>
-                                        <span class="authyo-gs-kb-item-meta"><?php echo esc_html( $chunks ); ?> <?php esc_html_e( 'chunks', 'authyo-chatlead' ); ?> &middot; <?php echo esc_html( number_format_i18n( $words ) ); ?> <?php esc_html_e( 'words', 'authyo-chatlead' ); ?></span>
-                                    </div>
-                                    <span class="authyo-gs-kb-item-badge"><?php echo esc_html( $src['source_type'] ); ?></span>
-                                </div>
-                                <?php endforeach; ?>
-                            </div>
-                            <div class="authyo-gs-divider"></div>
-                            <h3><?php esc_html_e( 'Add More Content', 'authyo-chatlead' ); ?></h3>
-                        </div>
-                        <?php endif; ?>
-
-                        <div class="authyo-gs-tabs">
-                            <button type="button" class="authyo-gs-tab active" data-tab="text"><?php esc_html_e( 'Paste Text', 'authyo-chatlead' ); ?></button>
-                            <button type="button" class="authyo-gs-tab" data-tab="url"><?php esc_html_e( 'Import URL', 'authyo-chatlead' ); ?></button>
-                        </div>
-                        <div class="authyo-gs-tab-panel active" data-panel="text">
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'Title', 'authyo-chatlead' ); ?></label>
-                                <input type="text" id="authyo-gs-kb-title" placeholder="<?php esc_attr_e( 'e.g., About Us, FAQ, Services', 'authyo-chatlead' ); ?>">
-                            </div>
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'Content', 'authyo-chatlead' ); ?></label>
-                                <textarea id="authyo-gs-kb-text" rows="5" placeholder="<?php esc_attr_e( 'Paste your company info, services, or FAQ content...', 'authyo-chatlead' ); ?>"></textarea>
-                            </div>
-                        </div>
-                        <div class="authyo-gs-tab-panel" data-panel="url" style="display:none;">
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'Webpage URL', 'authyo-chatlead' ); ?></label>
-                                <input type="url" id="authyo-gs-kb-url" placeholder="https://yoursite.com/about">
-                                <p class="authyo-gs-hint"><?php esc_html_e( 'We\'ll fetch the page content automatically.', 'authyo-chatlead' ); ?></p>
-                            </div>
-                        </div>
-                        <p class="authyo-gs-optional"><?php esc_html_e( 'This step is optional — you can skip it and add content later.', 'authyo-chatlead' ); ?></p>
-                        <div class="authyo-gs-error" id="authyo-gs-err-3"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="3">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <div>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-skip" data-step="3"><?php esc_html_e( 'Skip', 'authyo-chatlead' ); ?></button>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="3"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 4: OTP Credentials ============ -->
-                    <div class="authyo-gs-step" data-step="4" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'OTP Verification Setup', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Connect your Authyo account to verify leads via email and phone OTP.', 'authyo-chatlead' ); ?></p>
-                        </div>
-
-                        <!-- Credentials fields -->
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'App ID', 'authyo-chatlead' ); ?></label>
-                            <input type="text" id="authyo-gs-app-id" value="<?php echo esc_attr( get_option( 'authyo_chatlead_app_id', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Your Authyo App ID', 'authyo-chatlead' ); ?>">
-                        </div>
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'Client ID', 'authyo-chatlead' ); ?></label>
-                            <input type="text" id="authyo-gs-client-id" value="<?php echo esc_attr( get_option( 'authyo_chatlead_client_id', '' ) ); ?>" placeholder="<?php esc_attr_e( 'Your Client ID', 'authyo-chatlead' ); ?>">
-                        </div>
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'Client Secret', 'authyo-chatlead' ); ?></label>
-                            <input type="password" id="authyo-gs-client-secret" placeholder="<?php esc_attr_e( 'Enter secret to set or update', 'authyo-chatlead' ); ?>" autocomplete="off">
-                            <?php if ( ! empty( get_option( 'authyo_chatlead_client_secret', '' ) ) ) : ?>
-                            <p class="authyo-gs-hint authyo-gs-key-set">&#10003; <?php esc_html_e( 'Secret already saved. Leave blank to keep it.', 'authyo-chatlead' ); ?></p>
-                            <?php endif; ?>
-                        </div>
-                        <p class="authyo-gs-hint">
-                            <?php esc_html_e( 'Get these from your', 'authyo-chatlead' ); ?>
-                            <a href="https://app.authyo.io/account/welcome?utm_source=plugin-guided-setup" target="_blank" rel="noopener"><?php esc_html_e( 'Authyo Dashboard', 'authyo-chatlead' ); ?></a>
-                        </p>
-
-                        <!-- Save credentials button -->
-                        <div class="authyo-gs-otp-save-row">
-                            <button type="button" id="authyo-gs-otp-save-btn" class="authyo-gs-btn authyo-gs-btn-outline"><?php esc_html_e( 'Save Credentials', 'authyo-chatlead' ); ?></button>
-                            <span id="authyo-gs-otp-save-result" class="authyo-gs-inline-result"></span>
-                        </div>
-
-                        <!-- Test OTP section (hidden until credentials are saved) -->
-                        <div id="authyo-gs-otp-test-section" class="authyo-gs-otp-test-section" style="display:none;">
-                            <div class="authyo-gs-divider"></div>
-                            <h3><?php esc_html_e( 'Test OTP', 'authyo-chatlead' ); ?></h3>
-                            <p class="authyo-gs-hint" style="margin-bottom:10px;"><?php esc_html_e( 'Verify your credentials by sending a test OTP to your email.', 'authyo-chatlead' ); ?></p>
-
-                            <!-- Step A: Enter email + Send -->
-                            <div id="authyo-gs-otp-send-row" class="authyo-gs-otp-row">
-                                <div class="authyo-gs-field" style="margin-bottom:8px;">
-                                    <label><?php esc_html_e( 'Test Email', 'authyo-chatlead' ); ?></label>
-                                    <input type="email" id="authyo-gs-otp-test-email" value="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>" placeholder="your@email.com">
-                                </div>
-                                <button type="button" id="authyo-gs-otp-send-btn" class="authyo-gs-btn authyo-gs-btn-outline"><?php esc_html_e( 'Test Send OTP', 'authyo-chatlead' ); ?></button>
-                                <span id="authyo-gs-otp-send-result" class="authyo-gs-inline-result"></span>
-                            </div>
-
-                            <!-- Step B: Enter OTP + Verify (hidden until OTP sent) -->
-                            <div id="authyo-gs-otp-verify-row" class="authyo-gs-otp-row" style="display:none;">
-                                <div class="authyo-gs-field" style="margin-bottom:8px;">
-                                    <label><?php esc_html_e( 'Enter OTP', 'authyo-chatlead' ); ?></label>
-                                    <input type="text" id="authyo-gs-otp-code" placeholder="123456" maxlength="6" inputmode="numeric">
-                                </div>
-                                <button type="button" id="authyo-gs-otp-verify-btn" class="authyo-gs-btn authyo-gs-btn-outline"><?php esc_html_e( 'Verify OTP', 'authyo-chatlead' ); ?></button>
-                                <span id="authyo-gs-otp-verify-result" class="authyo-gs-inline-result"></span>
-                            </div>
-                        </div>
-
-                        <p class="authyo-gs-optional"><?php esc_html_e( 'Optional — skip if you don\'t need OTP verification for leads.', 'authyo-chatlead' ); ?></p>
-                        <div class="authyo-gs-error" id="authyo-gs-err-4"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="4">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <div>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-skip" data-step="4"><?php esc_html_e( 'Skip', 'authyo-chatlead' ); ?></button>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="4"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 5: Lead Form Fields ============ -->
-                    <div class="authyo-gs-step" data-step="5" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Configure Lead Form', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Choose which fields to collect from visitors. You can customize more in the Form Builder.', 'authyo-chatlead' ); ?></p>
-                        </div>
-                        <div class="authyo-gs-fields-list" id="authyo-gs-fields-list">
-                            <?php
-                            $default_fields = array(
-                                array( 'label' => 'Name', 'type' => 'text', 'enabled' => true, 'required' => true, 'verify_otp' => false ),
-                                array( 'label' => 'Email', 'type' => 'email', 'enabled' => true, 'required' => true, 'verify_otp' => true ),
-                                array( 'label' => 'Phone', 'type' => 'text', 'enabled' => true, 'required' => true, 'verify_otp' => true ),
-                                array( 'label' => 'Message', 'type' => 'textarea', 'enabled' => false, 'required' => false, 'verify_otp' => false ),
-                            );
-                            // Merge with saved config
-                            $display_fields = ! empty( $fields ) ? $fields : $default_fields;
-                            // Ensure all default fields exist
-                            $labels_present = array_map( function( $f ) { return strtolower( $f['label'] ?? '' ); }, $display_fields );
-                            foreach ( $default_fields as $df ) {
-                                if ( ! in_array( strtolower( $df['label'] ), $labels_present, true ) ) {
-                                    $display_fields[] = $df;
-                                }
-                            }
-
-                            foreach ( $display_fields as $i => $f ) :
-                                $label    = $f['label'] ?? 'Field';
-                                $enabled  = isset( $f['enabled'] ) ? (bool) $f['enabled'] : true;
-                                $required = ! empty( $f['required'] );
-                                $otp      = ! empty( $f['verify_otp'] );
-                                $type     = $f['type'] ?? 'text';
-                                $show_otp = ( $type === 'email' || stripos( $label, 'phone' ) !== false );
-                                $icon_map = array( 'name' => '&#128100;', 'email' => '&#128231;', 'phone' => '&#128241;', 'message' => '&#128172;' );
-                                $icon     = '&#128221;';
-                                foreach ( $icon_map as $k => $v ) {
-                                    if ( stripos( $label, $k ) !== false ) { $icon = $v; break; }
-                                }
-                            ?>
-                            <div class="authyo-gs-field-row" data-index="<?php echo esc_attr( $i ); ?>">
-                                <div class="authyo-gs-field-icon"><?php echo wp_kses( $icon, array() ); ?></div>
-                                <div class="authyo-gs-field-info">
-                                    <span class="authyo-gs-field-label"><?php echo esc_html( $label ); ?></span>
-                                    <span class="authyo-gs-field-type"><?php echo esc_html( $type ); ?></span>
-                                </div>
-                                <div class="authyo-gs-field-toggles">
-                                    <?php if ( $show_otp ) : ?>
-                                    <label class="authyo-gs-mini-toggle" title="<?php esc_attr_e( 'OTP Verify', 'authyo-chatlead' ); ?>">
-                                        <input type="checkbox" class="authyo-gs-field-otp" <?php checked( $otp ); ?>>
-                                        <span class="authyo-gs-mini-slider"></span>
-                                        <span class="authyo-gs-mini-label"><?php esc_html_e( 'OTP', 'authyo-chatlead' ); ?></span>
-                                    </label>
-                                    <?php endif; ?>
-                                    <label class="authyo-gs-mini-toggle" title="<?php esc_attr_e( 'Enable field', 'authyo-chatlead' ); ?>">
-                                        <input type="checkbox" class="authyo-gs-field-enabled" <?php checked( $enabled ); ?>>
-                                        <span class="authyo-gs-mini-slider"></span>
-                                    </label>
-                                </div>
-                            </div>
-                            <?php endforeach; ?>
-                        </div>
-                        <div class="authyo-gs-error" id="authyo-gs-err-5"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="5">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="5"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 6: Email Notifications ============ -->
-                    <div class="authyo-gs-step" data-step="6" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Email Notifications', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Get notified by email when a new lead is submitted.', 'authyo-chatlead' ); ?></p>
-                        </div>
-
-                        <div class="authyo-gs-enable-row" style="margin-bottom:16px;">
-                            <label class="authyo-gs-toggle-label">
-                                <input type="checkbox" id="authyo-gs-enable-email" <?php checked( get_option( 'authyo_chatlead_enable_email', false ) ); ?>>
-                                <div class="authyo-gs-toggle-switch"></div>
-                                <div class="authyo-gs-toggle-text">
-                                    <strong><?php esc_html_e( 'Send email when a new lead is submitted', 'authyo-chatlead' ); ?></strong>
-                                    <span><?php esc_html_e( 'You\'ll receive an email with the lead details.', 'authyo-chatlead' ); ?></span>
-                                </div>
-                            </label>
-                        </div>
-
-                        <div id="authyo-gs-email-fields">
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'To Email', 'authyo-chatlead' ); ?></label>
-                                <input type="text" id="authyo-gs-email-to" value="<?php echo esc_attr( get_option( 'authyo_chatlead_email_to', get_option( 'admin_email' ) ) ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>">
-                                <p class="authyo-gs-hint"><?php esc_html_e( 'Comma-separated for multiple recipients.', 'authyo-chatlead' ); ?></p>
-                            </div>
-                            <div class="authyo-gs-two-col">
-                                <div class="authyo-gs-field">
-                                    <label><?php esc_html_e( 'From Email', 'authyo-chatlead' ); ?></label>
-                                    <input type="email" id="authyo-gs-email-from" value="<?php echo esc_attr( get_option( 'authyo_chatlead_email_from', get_option( 'admin_email' ) ) ); ?>" placeholder="<?php echo esc_attr( get_option( 'admin_email' ) ); ?>">
-                                </div>
-                                <div class="authyo-gs-field">
-                                    <label><?php esc_html_e( 'Email Subject', 'authyo-chatlead' ); ?></label>
-                                    <input type="text" id="authyo-gs-email-subject" value="<?php echo esc_attr( get_option( 'authyo_chatlead_email_subject', 'New Lead from {site_name}' ) ); ?>" placeholder="New Lead from {site_name}">
-                                </div>
-                            </div>
-                            <p class="authyo-gs-hint"><?php esc_html_e( 'Subject tags: {site_name}, {name}, {email}, {phone}', 'authyo-chatlead' ); ?></p>
-                        </div>
-
-                        <p class="authyo-gs-optional"><?php esc_html_e( 'Optional — you can configure this later in Settings.', 'authyo-chatlead' ); ?></p>
-                        <div class="authyo-gs-error" id="authyo-gs-err-6"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="6">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <div>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-skip" data-step="6"><?php esc_html_e( 'Skip', 'authyo-chatlead' ); ?></button>
-                                <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="6"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 7: Widget Look ============ -->
-                    <div class="authyo-gs-step" data-step="7" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Customize Your Widget', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Set how the chatbot looks and feels on your website.', 'authyo-chatlead' ); ?></p>
-                        </div>
-                        <div class="authyo-gs-two-col">
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'Widget Title', 'authyo-chatlead' ); ?></label>
-                                <input type="text" id="authyo-gs-widget-title" value="<?php echo esc_attr( get_option( 'authyo_ai_widget_title', 'AI Assistant' ) ); ?>" placeholder="AI Assistant">
-                            </div>
-                            <div class="authyo-gs-field">
-                                <label><?php esc_html_e( 'Position', 'authyo-chatlead' ); ?></label>
-                                <select id="authyo-gs-position">
-                                    <option value="bottom-right" <?php selected( get_option( 'authyo_ai_widget_position', 'bottom-right' ), 'bottom-right' ); ?>><?php esc_html_e( 'Bottom Right', 'authyo-chatlead' ); ?></option>
-                                    <option value="bottom-left" <?php selected( get_option( 'authyo_ai_widget_position', 'bottom-right' ), 'bottom-left' ); ?>><?php esc_html_e( 'Bottom Left', 'authyo-chatlead' ); ?></option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'Welcome Message', 'authyo-chatlead' ); ?></label>
-                            <textarea id="authyo-gs-welcome-msg" rows="2" placeholder="<?php esc_attr_e( 'Hi! How can I help you today?', 'authyo-chatlead' ); ?>"><?php echo esc_textarea( get_option( 'authyo_ai_welcome_message', 'Hi! How can I help you today?' ) ); ?></textarea>
-                        </div>
-                        <div class="authyo-gs-field">
-                            <label><?php esc_html_e( 'Theme Color', 'authyo-chatlead' ); ?></label>
-                            <div class="authyo-gs-color-row">
-                                <input type="color" id="authyo-gs-color" value="<?php echo esc_attr( get_option( 'authyo_chatlead_theme_color', '#0073aa' ) ); ?>">
-                                <span class="authyo-gs-color-label" id="authyo-gs-color-label"><?php echo esc_html( get_option( 'authyo_chatlead_theme_color', '#0073aa' ) ); ?></span>
-                            </div>
-                        </div>
-                        <div class="authyo-gs-error" id="authyo-gs-err-7"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="7">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-next" data-step="7"><?php esc_html_e( 'Next', 'authyo-chatlead' ); ?> &rarr;</button>
-                        </div>
-                    </div>
-
-                    <!-- ============ STEP 8: Review & Enable ============ -->
-                    <div class="authyo-gs-step" data-step="8" style="display:none;">
-                        <div class="authyo-gs-step-header">
-                            <h2><?php esc_html_e( 'Review & Enable', 'authyo-chatlead' ); ?></h2>
-                            <p><?php esc_html_e( 'Everything looks good! Review your setup and enable the widget.', 'authyo-chatlead' ); ?></p>
-                        </div>
-
-                        <div class="authyo-gs-summary" id="authyo-gs-summary">
-                            <!-- Populated by JS -->
-                        </div>
-
-                        <div class="authyo-gs-enable-row">
-                            <label class="authyo-gs-toggle-label">
-                                <input type="checkbox" id="authyo-gs-enable-widget" <?php checked( $widget_on ); ?>>
-                                <div class="authyo-gs-toggle-switch"></div>
-                                <div class="authyo-gs-toggle-text">
-                                    <strong><?php esc_html_e( 'Enable chat widget on all pages', 'authyo-chatlead' ); ?></strong>
-                                    <span><?php esc_html_e( 'Shows the floating chat button across your website.', 'authyo-chatlead' ); ?></span>
-                                </div>
-                            </label>
-                        </div>
-
-                        <div class="authyo-gs-error" id="authyo-gs-err-8"></div>
-                        <div class="authyo-gs-actions">
-                            <button type="button" class="authyo-gs-btn authyo-gs-btn-back" data-step="8">&larr; <?php esc_html_e( 'Back', 'authyo-chatlead' ); ?></button>
-                            <button type="button" id="authyo-gs-finish" class="authyo-gs-btn authyo-gs-btn-finish"><?php esc_html_e( 'Finish Setup', 'authyo-chatlead' ); ?> &#10003;</button>
-                        </div>
-                    </div>
-
-                    <!-- ============ SUCCESS SCREEN ============ -->
-                    <div class="authyo-gs-step authyo-gs-success" data-step="done" style="display:none;">
-                        <div class="authyo-gs-success-icon">&#127881;</div>
-                        <h2><?php esc_html_e( 'Setup Complete!', 'authyo-chatlead' ); ?></h2>
-                        <p><?php esc_html_e( 'Your Authyo ChatLead is configured and ready to go.', 'authyo-chatlead' ); ?></p>
-                        <button type="button" class="authyo-gs-btn authyo-gs-btn-finish authyo-gs-close"><?php esc_html_e( 'Go to Dashboard', 'authyo-chatlead' ); ?></button>
-                    </div>
-
-                </div><!-- .authyo-gs-body -->
-            </div><!-- .authyo-gs-modal -->
-        </div><!-- .authyo-gs-overlay -->
+            </form>
+            <div id="authyo-gs-done" hidden>
+                <div id="authyo-gs-result"></div>
+                <p>
+                    <a class="button button-primary" href="<?php echo esc_url( home_url( '/' ) ); ?>" target="_blank"><?php esc_html_e( 'View my site', 'authyo-chatlead' ); ?><span class="screen-reader-text"> <?php esc_html_e( '(opens in a new tab)', 'authyo-chatlead' ); ?></span></a>
+                    <button type="button" class="button" id="authyo-gs-dashboard"><?php esc_html_e( 'Go to the dashboard', 'authyo-chatlead' ); ?></button>
+                </p>
+            </div>
+        </dialog>
         <?php
     }
 
     // =========================================================================
-    // AJAX Handlers
+    // Steps
     // =========================================================================
 
     /**
-     * Save a single step's data.
+     * Heading and first sentence of a step.
+     */
+    private function intro( $title, $text ) {
+        echo '<h2 tabindex="-1">' . esc_html( $title ) . '</h2><p>' . esc_html( $text ) . '</p>';
+    }
+
+    /**
+     * One labelled input.
+     *
+     * @param string $name  Option name, also used as the field name.
+     * @param string $label Label.
+     * @param string $value Current value.
+     * @param array  $args  'type', 'help', 'placeholder', 'rows' (then it is a textarea), 'modes'.
+     */
+    private function input( $name, $label, $value, $args = array() ) {
+        $args += array( 'type' => 'text', 'help' => '', 'placeholder' => '', 'rows' => 0, 'modes' => '' );
+        $id    = 'authyo-gs-' . $name;
+        ?>
+        <p data-modes="<?php echo esc_attr( $args['modes'] ); ?>">
+            <label for="<?php echo esc_attr( $id ); ?>"><?php echo esc_html( $label ); ?></label>
+            <?php if ( $args['rows'] ) : ?>
+                <textarea id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" class="large-text" rows="<?php echo esc_attr( $args['rows'] ); ?>" placeholder="<?php echo esc_attr( $args['placeholder'] ); ?>"><?php echo esc_textarea( $value ); ?></textarea>
+            <?php else : ?>
+                <input type="<?php echo esc_attr( $args['type'] ); ?>" id="<?php echo esc_attr( $id ); ?>" name="<?php echo esc_attr( $name ); ?>" value="<?php echo esc_attr( $value ); ?>"
+                    class="<?php echo 'color' === $args['type'] ? '' : 'regular-text'; ?>" placeholder="<?php echo esc_attr( $args['placeholder'] ); ?>" <?php echo 'password' === $args['type'] ? 'autocomplete="new-password"' : ''; ?>>
+            <?php endif; ?>
+            <?php if ( $args['help'] ) : ?>
+                <span class="description"><?php echo esc_html( $args['help'] ); ?></span>
+            <?php endif; ?>
+        </p>
+        <?php
+    }
+
+    /**
+     * One labelled list of choices.
+     */
+    private function choices( $name, $label, $choices, $value ) {
+        $id = 'authyo-gs-' . $name;
+        echo '<p><label for="' . esc_attr( $id ) . '">' . esc_html( $label ) . '</label><select id="' . esc_attr( $id ) . '" name="' . esc_attr( $name ) . '">';
+        foreach ( $choices as $key => $text ) {
+            echo '<option value="' . esc_attr( $key ) . '" ' . selected( (string) $value, (string) $key, false ) . '>' . esc_html( $text ) . '</option>';
+        }
+        echo '</select></p>';
+    }
+
+    private function step_mode() {
+        $this->intro( __( 'What should your chat do?', 'authyo-chatlead' ), __( 'You can change this at any time.', 'authyo-chatlead' ) );
+        $current = get_option( 'authyo_ai_chat_mode', 'unified' );
+        foreach ( Authyo_AI_Chatbot::get_modes() as $mode => $info ) :
+            ?>
+            <p>
+                <label class="authyo-gs-choice">
+                    <input type="radio" name="authyo_ai_chat_mode" value="<?php echo esc_attr( $mode ); ?>" <?php checked( $current, $mode ); ?>>
+                    <span>
+                        <strong><?php echo esc_html( $info[0] ); ?></strong>
+                        <?php if ( 'unified' === $mode ) : ?>
+                            <span class="authyo-badge new"><?php esc_html_e( 'Recommended', 'authyo-chatlead' ); ?></span>
+                        <?php endif; ?>
+                        <br><?php echo esc_html( $info[1] ); ?>
+                    </span>
+                </label>
+            </p>
+            <?php
+        endforeach;
+    }
+
+    private function step_ai() {
+        $this->intro( __( 'Connect an AI provider', 'authyo-chatlead' ), __( 'The company whose AI writes the answers. You need your own account and key there; the provider bills you for the use.', 'authyo-chatlead' ) );
+        $this->choices( 'authyo_ai_provider', __( 'Provider', 'authyo-chatlead' ), wp_list_pluck( Authyo_AI_Utils::get_providers(), 'name' ), get_option( 'authyo_ai_provider', 'openai' ) );
+        $saved_for = get_option( 'authyo_ai_api_key' ) ? get_option( 'authyo_ai_key_provider', 'openai' ) : '';
+        $this->input( 'authyo_ai_api_key', __( 'API key', 'authyo-chatlead' ), '', array( 'type' => 'password' ) );
+        ?>
+        <p id="authyo-gs-key-info" data-saved-for="<?php echo esc_attr( $saved_for ); ?>">
+            <a href="#" target="_blank" rel="noopener"></a>
+            <span class="description"><?php esc_html_e( 'A key for this provider is saved. Leave the box empty to keep it.', 'authyo-chatlead' ); ?></span>
+        </p>
+        <p>
+            <label for="authyo-gs-authyo_ai_model"><?php esc_html_e( 'Model', 'authyo-chatlead' ); ?></label>
+            <select id="authyo-gs-authyo_ai_model" name="authyo_ai_model" data-value="<?php echo esc_attr( get_option( 'authyo_ai_model', '' ) ); ?>"></select>
+        </p>
+        <p>
+            <button type="button" class="button" id="authyo-gs-test-ai"><?php esc_html_e( 'Test the AI', 'authyo-chatlead' ); ?></button>
+            <span class="authyo-test-result" role="status"></span>
+        </p>
+        <?php
+    }
+
+    private function step_knowledge() {
+        $stats = ( new Authyo_AI_Knowledge_Base() )->get_stats();
+        $count = (int) ( $stats['total_sources'] ?? 0 );
+        $this->intro( __( 'Tell the AI about your business', 'authyo-chatlead' ), __( 'The AI only answers from what you add here. You can add more under Knowledge.', 'authyo-chatlead' ) );
+        if ( $count ) {
+            /* translators: %d: number of texts and web pages */
+            echo '<p>' . esc_html( sprintf( _n( '%d text or web page is saved already.', '%d texts and web pages are saved already.', $count, 'authyo-chatlead' ), $count ) ) . '</p>';
+        }
+        $this->input( 'kb_url', __( 'Address of a web page', 'authyo-chatlead' ), '', array(
+            'type'        => 'url',
+            'placeholder' => home_url( '/about/' ),
+            'help'        => __( 'For example your "About us" or "Contact" page. Its text is copied.', 'authyo-chatlead' ),
+        ) );
+        $this->input( 'kb_text', __( 'And/or a text', 'authyo-chatlead' ), '', array(
+            'rows'        => 5,
+            'placeholder' => __( 'What you offer, opening hours, prices, frequent questions...', 'authyo-chatlead' ),
+        ) );
+    }
+
+    private function step_form() {
+        $this->intro( __( 'What should the chat ask?', 'authyo-chatlead' ), __( 'Turn off what you do not need. You can change the texts and add questions under Lead Form.', 'authyo-chatlead' ) );
+        if ( 'builtin' !== get_option( 'authyo_ai_form_source', 'builtin' ) ) {
+            echo '<p>' . esc_html__( 'Your chat asks the fields of a form of another plugin. The questions below are used only if that form is not available.', 'authyo-chatlead' ) . '</p>';
+        }
+        $config = Authyo_ChatLead_Form_Manager::get_saved_config();
+        $roles  = array_column( Authyo_ChatLead_Form_Manager::with_roles( $config['fields'] ), 'role' );
+        ?>
+        <ul class="authyo-gs-fields">
+            <?php foreach ( $config['fields'] as $i => $field ) : ?>
+                <?php $can_verify = in_array( $roles[ $i ], array( 'email', 'phone' ), true ); ?>
+                <li>
+                    <input type="hidden" name="fields[<?php echo esc_attr( $i ); ?>][label]" value="<?php echo esc_attr( $field['label'] ); ?>">
+                    <label>
+                        <input type="checkbox" name="fields[<?php echo esc_attr( $i ); ?>][enabled]" value="1" <?php checked( $field['enabled'] ); ?>>
+                        <?php echo esc_html( $field['label'] ); ?>
+                    </label>
+                    <?php if ( $can_verify ) : ?>
+                        <input type="hidden" name="fields[<?php echo esc_attr( $i ); ?>][verify_otp]" value="0">
+                        <label>
+                            <input type="checkbox" name="fields[<?php echo esc_attr( $i ); ?>][verify_otp]" value="1" <?php checked( ! isset( $field['verify_otp'] ) || $field['verify_otp'] ); ?>>
+                            <?php esc_html_e( 'Verify with a code (OTP)', 'authyo-chatlead' ); ?>
+                        </label>
+                    <?php endif; ?>
+                </li>
+            <?php endforeach; ?>
+        </ul>
+        <?php
+    }
+
+    private function step_email() {
+        $this->intro( __( 'Get an email for new leads', 'authyo-chatlead' ), __( 'All leads are also listed under Leads & Chats.', 'authyo-chatlead' ) );
+        ?>
+        <p>
+            <input type="hidden" name="authyo_chatlead_enable_email" value="0">
+            <label><input type="checkbox" name="authyo_chatlead_enable_email" value="1" <?php checked( (bool) get_option( 'authyo_chatlead_enable_email' ) || ! get_option( 'authyo_ai_wizard_completed' ) ); ?>> <?php esc_html_e( 'Send me an email for every new lead', 'authyo-chatlead' ); ?></label>
+        </p>
+        <?php
+        $this->input( 'authyo_chatlead_email_to', __( 'Send to', 'authyo-chatlead' ), get_option( 'authyo_chatlead_email_to' ) ?: get_option( 'admin_email' ), array(
+            'help' => __( 'Separate several addresses with commas.', 'authyo-chatlead' ),
+        ) );
+    }
+
+    private function step_otp() {
+        $this->intro( __( 'Check email and phone with a code', 'authyo-chatlead' ), __( 'Optional. Visitors get a code by email, SMS, WhatsApp or call and enter it in the chat. This needs an Authyo account.', 'authyo-chatlead' ) );
+        $this->input( 'authyo_chatlead_app_id', __( 'App ID', 'authyo-chatlead' ), get_option( 'authyo_chatlead_app_id', '' ) );
+        $this->input( 'authyo_chatlead_client_id', __( 'Client ID', 'authyo-chatlead' ), get_option( 'authyo_chatlead_client_id', '' ) );
+        $this->input( 'authyo_chatlead_client_secret', __( 'Client secret', 'authyo-chatlead' ), '', array(
+            'type' => 'password',
+            'help' => Authyo_AI_Utils::is_unreadable( 'authyo_chatlead_client_secret' ) ? __( 'The saved secret can no longer be read. Please enter it again.', 'authyo-chatlead' ) : ( get_option( 'authyo_chatlead_client_secret' ) ? __( 'A secret is saved. Leave the box empty to keep it.', 'authyo-chatlead' ) : '' ),
+        ) );
+        ?>
+        <p><a href="https://app.authyo.io/account/welcome?utm_source=plugin-authyo-chatlead" target="_blank" rel="noopener"><?php esc_html_e( 'Get these three from your Authyo account', 'authyo-chatlead' ); ?></a></p>
+        <details>
+            <summary><?php esc_html_e( 'Test: send a code to myself', 'authyo-chatlead' ); ?></summary>
+            <p>
+                <label for="authyo-gs-test-email"><?php esc_html_e( 'Your email address', 'authyo-chatlead' ); ?></label>
+                <input type="email" id="authyo-gs-test-email" class="regular-text" value="<?php echo esc_attr( wp_get_current_user()->user_email ); ?>">
+                <button type="button" class="button" id="authyo-gs-send-code"><?php esc_html_e( 'Save the keys and send a code', 'authyo-chatlead' ); ?></button>
+            </p>
+            <p id="authyo-gs-code-row" hidden>
+                <label for="authyo-gs-code"><?php esc_html_e( 'Code', 'authyo-chatlead' ); ?></label>
+                <input type="text" id="authyo-gs-code" inputmode="numeric" maxlength="8" autocomplete="one-time-code">
+                <button type="button" class="button" id="authyo-gs-check-code"><?php esc_html_e( 'Check the code', 'authyo-chatlead' ); ?></button>
+            </p>
+            <p class="authyo-test-result" id="authyo-gs-code-result" role="status"></p>
+        </details>
+        <?php
+    }
+
+    private function step_look() {
+        $this->intro( __( 'How should it look?', 'authyo-chatlead' ), __( 'More choices, with a preview, are in Settings under Design.', 'authyo-chatlead' ) );
+        $this->input( 'authyo_ai_widget_title', __( 'Title', 'authyo-chatlead' ), get_option( 'authyo_ai_widget_title', '' ), array(
+            'placeholder' => __( 'For example: Chat With Us', 'authyo-chatlead' ),
+        ) );
+        $this->input( 'authyo_ai_welcome_message', __( 'Welcome message', 'authyo-chatlead' ), get_option( 'authyo_ai_welcome_message', __( 'Hi! How can I help you today?', 'authyo-chatlead' ) ), array(
+            'rows'  => 2,
+            'modes' => 'unified ai_only',
+        ) );
+        $this->input( 'authyo_chatlead_lead_welcome', __( 'Welcome message', 'authyo-chatlead' ), get_option( 'authyo_chatlead_lead_welcome', '' ), array(
+            'rows'        => 2,
+            'placeholder' => __( 'Hi! Leave your details here and our team will contact you.', 'authyo-chatlead' ),
+            'modes'       => 'lead_only',
+        ) );
+        $this->choices( 'authyo_ai_widget_position', __( 'Position', 'authyo-chatlead' ), array(
+            'bottom-right' => __( 'Bottom Right', 'authyo-chatlead' ),
+            'bottom-left'  => __( 'Bottom Left', 'authyo-chatlead' ),
+        ), get_option( 'authyo_ai_widget_position', 'bottom-right' ) );
+        $this->input( 'authyo_chatlead_theme_color', __( 'Main color', 'authyo-chatlead' ), get_option( 'authyo_chatlead_theme_color' ) ?: '#0073aa', array( 'type' => 'color' ) );
+    }
+
+    private function step_finish() {
+        $this->intro( __( 'Last questions', 'authyo-chatlead' ), __( 'After this you see what is ready and what is still missing.', 'authyo-chatlead' ) );
+        ?>
+        <p>
+            <input type="hidden" name="authyo_ai_enable_widget" value="0">
+            <label><input type="checkbox" name="authyo_ai_enable_widget" value="1" <?php checked( (bool) get_option( 'authyo_ai_enable_widget' ) || ! get_option( 'authyo_ai_wizard_completed' ) ); ?>> <?php esc_html_e( 'Show the chat on all pages', 'authyo-chatlead' ); ?></label>
+        </p>
+        <?php
+        $days    = get_option( 'authyo_ai_prune_days', null );
+        $choices = array(
+            0   => __( 'Never', 'authyo-chatlead' ),
+            30  => __( 'After 30 days', 'authyo-chatlead' ),
+            90  => __( 'After 90 days (recommended)', 'authyo-chatlead' ),
+            365 => __( 'After one year', 'authyo-chatlead' ),
+        );
+        if ( null === $days ) {
+            // Suggest 90 days, but never delete chats of an existing site by a preset choice
+            $days = $this->has_old_chats() ? 0 : 90;
+        }
+        if ( ! isset( $choices[ (int) $days ] ) ) {
+            /* translators: %d: number of days */
+            $choices[ (int) $days ] = sprintf( __( 'After %d days', 'authyo-chatlead' ), $days );
+        }
+        $this->choices( 'authyo_ai_prune_days', __( 'Delete saved chats', 'authyo-chatlead' ), $choices, (int) $days );
+        echo '<p class="description">' . esc_html__( 'Chats can contain personal details, so keep them only as long as you need them. Leads are not deleted.', 'authyo-chatlead' ) . '</p>';
+    }
+
+    /**
+     * Whether there are chats that a limit of 90 days would delete.
+     */
+    private function has_old_chats() {
+        global $wpdb;
+        $table = esc_sql( $wpdb->prefix . 'authyo_ai_conversations' );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
+        return (bool) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE created_at < %s LIMIT 1", gmdate( 'Y-m-d H:i:s', time() - 90 * DAY_IN_SECONDS ) ) );
+    }
+
+    // =========================================================================
+    // Saving
+    // =========================================================================
+
+    /**
+     * Save one step.
      */
     public function ajax_save() {
-        check_ajax_referer( 'authyo_guided_setup', 'nonce' );
-
+        check_ajax_referer( self::NONCE, 'nonce' );
         if ( ! current_user_can( 'manage_options' ) ) {
-            wp_send_json_error( array( 'message' => __( 'Permission denied.', 'authyo-chatlead' ) ) );
+            wp_send_json_error( __( 'You are not allowed to do this.', 'authyo-chatlead' ), 403 );
+        }
+        $step = isset( $_POST['step'] ) ? sanitize_key( wp_unslash( $_POST['step'] ) ) : '';
+        if ( ! isset( self::OPTIONS[ $step ] ) ) {
+            wp_send_json_error( __( 'That did not work. Please try again.', 'authyo-chatlead' ), 400 );
         }
 
-        $step = (int) ( isset( $_POST['step'] ) ? sanitize_text_field( wp_unslash( $_POST['step'] ) ) : 0 );
-
-        switch ( $step ) {
-            case 1:
-                $mode = sanitize_text_field( wp_unslash( $_POST['mode'] ?? '' ) );
-                if ( ! in_array( $mode, array( 'unified', 'ai_only', 'lead_only' ), true ) ) {
-                    wp_send_json_error( array( 'message' => __( 'Invalid mode.', 'authyo-chatlead' ) ) );
-                }
-                update_option( 'authyo_ai_chat_mode', $mode );
-                wp_send_json_success( array( 'mode' => $mode ) );
-                break;
-
-            case 2:
-                $prov  = sanitize_text_field( wp_unslash( $_POST['provider'] ?? '' ) );
-                $model = sanitize_text_field( wp_unslash( $_POST['model'] ?? '' ) );
-                $key   = sanitize_text_field( wp_unslash( $_POST['api_key'] ?? '' ) );
-
-                $valid = array( 'openai', 'claude', 'gemini', 'mistral', 'deepseek', 'groq', 'cohere' );
-                if ( ! in_array( $prov, $valid, true ) ) {
-                    wp_send_json_error( array( 'message' => __( 'Invalid provider.', 'authyo-chatlead' ) ) );
-                }
-                update_option( 'authyo_ai_provider', $prov );
-                update_option( 'authyo_ai_model', $model );
-                if ( ! empty( $key ) ) {
-                    update_option( 'authyo_ai_api_key', $this->encrypt( $key ) );
-                }
-                wp_send_json_success();
-                break;
-
-            case 3:
-                $kb_type  = sanitize_text_field( wp_unslash( $_POST['kb_type'] ?? '' ) );
-                $kb_title = sanitize_text_field( wp_unslash( $_POST['kb_title'] ?? '' ) );
-                $kb_text  = sanitize_textarea_field( wp_unslash( $_POST['kb_text'] ?? '' ) );
-                $kb_url   = esc_url_raw( wp_unslash( $_POST['kb_url'] ?? '' ) );
-
-                if ( class_exists( 'Authyo_AI_Knowledge_Base' ) ) {
-                    $kb = new Authyo_AI_Knowledge_Base();
-                    if ( 'url' === $kb_type && ! empty( $kb_url ) ) {
-                        $result = $kb->add_url( $kb_url );
-                        if ( is_wp_error( $result ) ) {
-                            wp_send_json_error( array( 'message' => $result->get_error_message() ) );
-                        }
-                    } elseif ( ! empty( $kb_text ) ) {
-                        $kb->add_text( $kb_title ?: __( 'Setup Content', 'authyo-chatlead' ), $kb_text );
-                    }
-                }
-                wp_send_json_success();
-                break;
-
-            case 4:
-                $app_id  = sanitize_text_field( wp_unslash( $_POST['app_id'] ?? '' ) );
-                $cli_id  = sanitize_text_field( wp_unslash( $_POST['client_id'] ?? '' ) );
-                $cli_sec = sanitize_text_field( wp_unslash( $_POST['client_secret'] ?? '' ) );
-
-                if ( ! empty( $app_id ) ) {
-                    update_option( 'authyo_chatlead_app_id', $app_id );
-                }
-                if ( ! empty( $cli_id ) ) {
-                    update_option( 'authyo_chatlead_client_id', $cli_id );
-                }
-                if ( ! empty( $cli_sec ) ) {
-                    update_option( 'authyo_chatlead_client_secret', $this->encrypt( $cli_sec ) );
-                }
-                wp_send_json_success();
-                break;
-
-            case 5:
-                $raw_fields = isset( $_POST['fields'] ) ? map_deep( wp_unslash( $_POST['fields'] ), 'sanitize_text_field' ) : array();
-                if ( ! is_array( $raw_fields ) ) {
-                    $raw_fields = json_decode( $raw_fields, true );
-                }
-                if ( is_array( $raw_fields ) ) {
-                    $clean = array();
-                    foreach ( $raw_fields as $f ) {
-                        if ( empty( $f['enabled'] ) ) {
-                            continue;
-                        }
-                        $clean[] = array(
-                            'type'        => sanitize_text_field( $f['type'] ?? 'text' ),
-                            'label'       => sanitize_text_field( $f['label'] ?? '' ),
-                            'placeholder' => sanitize_text_field( $f['placeholder'] ?? '' ),
-                            'bot_message' => '',
-                            'required'    => ! empty( $f['required'] ),
-                            'verify_otp'  => ! empty( $f['verify_otp'] ),
-                        );
-                    }
-                    $config = array(
-                        'fields'          => $clean,
-                        'success_message' => get_option( 'authyo_chatlead_form_config', array() )['success_message'] ?? '',
-                    );
-                    update_option( 'authyo_chatlead_form_config', $config );
-                }
-                wp_send_json_success();
-                break;
-
-            case 6:
-                $enable_email = ! empty( $_POST['enable_email'] );
-                $email_to     = sanitize_text_field( wp_unslash( $_POST['email_to'] ?? '' ) );
-                $email_from   = sanitize_email( wp_unslash( $_POST['email_from'] ?? '' ) );
-                $email_subj   = sanitize_text_field( wp_unslash( $_POST['email_subject'] ?? '' ) );
-
-                update_option( 'authyo_chatlead_enable_email', $enable_email );
-                if ( ! empty( $email_to ) ) {
-                    update_option( 'authyo_chatlead_email_to', $email_to );
-                }
-                if ( ! empty( $email_from ) ) {
-                    update_option( 'authyo_chatlead_email_from', $email_from );
-                }
-                if ( ! empty( $email_subj ) ) {
-                    update_option( 'authyo_chatlead_email_subject', $email_subj );
-                }
-                wp_send_json_success();
-                break;
-
-            case 7:
-                $title   = sanitize_text_field( wp_unslash( $_POST['widget_title'] ?? '' ) );
-                $welcome = sanitize_textarea_field( wp_unslash( $_POST['welcome_msg'] ?? '' ) );
-                $color   = sanitize_hex_color( wp_unslash( $_POST['theme_color'] ?? '' ) );
-                $pos     = sanitize_text_field( wp_unslash( $_POST['position'] ?? 'bottom-right' ) );
-
-                if ( ! empty( $title ) ) {
-                    update_option( 'authyo_ai_widget_title', $title );
-                }
-                if ( ! empty( $welcome ) ) {
-                    update_option( 'authyo_ai_welcome_message', $welcome );
-                }
-                if ( $color ) {
-                    update_option( 'authyo_chatlead_theme_color', $color );
-                }
-                if ( in_array( $pos, array( 'bottom-right', 'bottom-left' ), true ) ) {
-                    update_option( 'authyo_ai_widget_position', $pos );
-                }
-                wp_send_json_success();
-                break;
-
-            case 8:
-                $enable = ! empty( $_POST['enable_widget'] );
-                update_option( 'authyo_ai_enable_widget', $enable );
-                update_option( 'authyo_chatlead_enable_widget', $enable );
-                update_option( 'authyo_ai_wizard_completed', true );
-                wp_send_json_success();
-                break;
-
-            default:
-                wp_send_json_error( array( 'message' => __( 'Invalid step.', 'authyo-chatlead' ) ) );
-        }
-    }
-
-    /**
-     * Test AI provider connection.
-     */
-    public function ajax_test() {
-        check_ajax_referer( 'authyo_guided_setup', 'nonce' );
-
-        if ( ! current_user_can( 'manage_options' ) ) {
-            wp_send_json_error( array( 'message' => __( 'Permission denied.', 'authyo-chatlead' ) ) );
-        }
-
-        $prov  = sanitize_text_field( wp_unslash( $_POST['provider'] ?? '' ) );
-        $key   = sanitize_text_field( wp_unslash( $_POST['api_key'] ?? '' ) );
-        $model = sanitize_text_field( wp_unslash( $_POST['model'] ?? '' ) );
-
-        if ( empty( $key ) ) {
-            wp_send_json_error( array( 'message' => __( 'API key required for testing.', 'authyo-chatlead' ) ) );
-        }
-
-        // Temporarily set values for test, then restore
-        $old_prov  = get_option( 'authyo_ai_provider' );
-        $old_key   = get_option( 'authyo_ai_api_key' );
-        $old_model = get_option( 'authyo_ai_model' );
-
-        update_option( 'authyo_ai_provider', $prov );
-        update_option( 'authyo_ai_api_key', $this->encrypt( $key ) );
-        update_option( 'authyo_ai_model', $model );
-
-        $success = false;
-        $message = __( 'Connection test failed.', 'authyo-chatlead' );
-
-        // Try to send a minimal chat request
-        if ( class_exists( 'Authyo_AI_Chat_Handler' ) ) {
-            $handler  = new Authyo_AI_Chat_Handler();
-            $response = $handler->handle_message( 'Hello', array() );
-            if ( ! empty( $response['reply'] ) && empty( $response['error'] ) ) {
-                $success = true;
-                $message = __( 'Connection successful!', 'authyo-chatlead' );
-            } elseif ( ! empty( $response['error'] ) ) {
-                $message = $response['error'];
-            }
-        } else {
-            $success = true;
-            $message = __( 'API key accepted. Will verify on first chat.', 'authyo-chatlead' );
-        }
-
-        // Restore original values
-        update_option( 'authyo_ai_provider', $old_prov );
-        update_option( 'authyo_ai_api_key', $old_key );
-        update_option( 'authyo_ai_model', $old_model );
-
-        if ( $success ) {
-            wp_send_json_success( array( 'message' => $message ) );
-        } else {
-            wp_send_json_error( array( 'message' => $message ) );
-        }
-    }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    /**
-     * Encrypt a value using AES-256-CBC (canonical format).
-     */
-    private function encrypt( $value ) {
-        $key       = substr( hash( 'sha256', wp_salt( 'auth' ), true ), 0, 32 );
-        $iv        = openssl_random_pseudo_bytes( openssl_cipher_iv_length( 'aes-256-cbc' ) );
-        $encrypted = openssl_encrypt( $value, 'aes-256-cbc', $key, 0, $iv );
-        return base64_encode( $encrypted . '::' . $iv );
-    }
-
-    /**
-     * Default form fields.
-     */
-    private function get_default_fields() {
-        return array(
-            array( 'type' => 'text', 'label' => 'Name', 'placeholder' => 'Your Name', 'required' => true, 'verify_otp' => false ),
-            array( 'type' => 'email', 'label' => 'Email', 'placeholder' => 'your@email.com', 'required' => true, 'verify_otp' => true ),
-            array( 'type' => 'text', 'label' => 'Phone', 'placeholder' => 'Your Phone', 'required' => true, 'verify_otp' => true ),
-            array( 'type' => 'textarea', 'label' => 'Message', 'placeholder' => 'How can we help?', 'required' => false, 'verify_otp' => false ),
-        );
-    }
-
-    /**
-     * Provider metadata.
-     */
-    private function get_providers() {
-        return array(
-            'openai'   => array( 'name' => 'OpenAI', 'icon' => 'GPT', 'link' => 'https://platform.openai.com/api-keys' ),
-            'claude'   => array( 'name' => 'Claude', 'icon' => 'AI', 'link' => 'https://console.anthropic.com/settings/keys' ),
-            'gemini'   => array( 'name' => 'Gemini', 'icon' => 'GEM', 'link' => 'https://aistudio.google.com/app/apikey' ),
-            'mistral'  => array( 'name' => 'Mistral', 'icon' => 'MST', 'link' => 'https://console.mistral.ai/api-keys' ),
-            'deepseek' => array( 'name' => 'DeepSeek', 'icon' => 'DS', 'link' => 'https://platform.deepseek.com/api_keys' ),
-            'groq'     => array( 'name' => 'Groq', 'icon' => 'GRQ', 'link' => 'https://console.groq.com/keys' ),
-            'cohere'   => array( 'name' => 'Cohere', 'icon' => 'CO', 'link' => 'https://dashboard.cohere.com/api-keys' ),
-        );
-    }
-
-    /**
-     * All available models per provider.
-     */
-    private function get_all_models() {
-        $models    = array();
-        $class_map = array(
-            'openai'   => 'Authyo_AI_OpenAI',
-            'claude'   => 'Authyo_AI_Claude',
-            'gemini'   => 'Authyo_AI_Gemini',
-            'mistral'  => 'Authyo_AI_Mistral',
-            'deepseek' => 'Authyo_AI_DeepSeek',
-            'groq'     => 'Authyo_AI_Groq',
-            'cohere'   => 'Authyo_AI_Cohere',
-        );
-        foreach ( $class_map as $provider => $class ) {
-            if ( class_exists( $class ) ) {
-                $models[ $provider ] = ( new $class() )->get_available_models();
+        foreach ( self::OPTIONS[ $step ] as $option ) {
+            if ( isset( $_POST[ $option ] ) && is_string( $_POST[ $option ] ) ) {
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- update_option() runs the check registered for this option in Authyo_AI_Settings::register_settings().
+                update_option( $option, trim( wp_unslash( $_POST[ $option ] ) ) );
             }
         }
-        return $models;
+        $errors = get_settings_errors();
+        if ( $errors ) {
+            wp_send_json_error( wp_strip_all_tags( $errors[0]['message'] ) );
+        }
+
+        $result = true;
+        if ( 'knowledge' === $step ) {
+            $result = $this->save_knowledge();
+        } elseif ( 'form' === $step ) {
+            $result = $this->save_form();
+        }
+        if ( is_wp_error( $result ) ) {
+            wp_send_json_error( $result->get_error_message() );
+        }
+
+        if ( 'finish' === $step ) {
+            update_option( 'authyo_ai_wizard_completed', true );
+            ob_start();
+            ( new Authyo_Admin_Pages( $this->plugin_name, $this->version ) )->render_checklist( true );
+            wp_send_json_success( ob_get_clean() );
+        }
+        wp_send_json_success( array( 'has_ai_key' => Authyo_AI_Utils::has_ai_key() ) );
+    }
+
+    /**
+     * @return true|WP_Error
+     */
+    private function save_knowledge() {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- checked in ajax_save().
+        $url  = isset( $_POST['kb_url'] ) ? esc_url_raw( wp_unslash( $_POST['kb_url'] ) ) : '';
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- clean_lines() removes the tags and keeps the lines.
+        $text = isset( $_POST['kb_text'] ) ? Authyo_AI_Utils::clean_lines( wp_unslash( $_POST['kb_text'] ) ) : '';
+        // phpcs:enable
+        $base   = new Authyo_AI_Knowledge_Base();
+        $result = true;
+        if ( '' !== $text ) {
+            $result = $base->add_text( __( 'About us', 'authyo-chatlead' ), $text );
+        }
+        if ( '' !== $url && ! is_wp_error( $result ) ) {
+            $result = $base->add_url( $url );
+        }
+        return is_wp_error( $result ) ? $result : true;
+    }
+
+    /**
+     * Change only the switches of the questions; texts and order stay as they are.
+     *
+     * @return true|WP_Error
+     */
+    private function save_form() {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- checked in ajax_save(); only compared and read as on/off.
+        $posted = isset( $_POST['fields'] ) ? (array) wp_unslash( $_POST['fields'] ) : array();
+        $config = Authyo_ChatLead_Form_Manager::get_saved_config();
+        foreach ( $config['fields'] as $i => $field ) {
+            // The form was changed in another window. Older versions saved "<" as "&lt;", which the browser sends as "<".
+            $label = isset( $posted[ $i ]['label'] ) && is_string( $posted[ $i ]['label'] ) ? $posted[ $i ]['label'] : '';
+            if ( wp_specialchars_decode( $label, ENT_QUOTES ) !== wp_specialchars_decode( $field['label'], ENT_QUOTES ) ) {
+                return new WP_Error( 'changed', __( 'The questions were changed somewhere else. Please reload this page.', 'authyo-chatlead' ) );
+            }
+            $config['fields'][ $i ]['enabled'] = ! empty( $posted[ $i ]['enabled'] );
+            if ( isset( $posted[ $i ]['verify_otp'] ) ) {
+                $config['fields'][ $i ]['verify_otp'] = ! empty( $posted[ $i ]['verify_otp'] );
+            }
+        }
+        return Authyo_ChatLead_Form_Manager::save_fields( $config['fields'], $config['success_message'] );
     }
 }

@@ -37,88 +37,46 @@ class Authyo_Module_Streaming {
      * @param WP_REST_Request $request The request.
      */
     public function handle_stream( $request ) {
-        // Rate limiting: 20 requests per 5 minutes per IP
-        $rate_check = Authyo_AI_Utils::check_rate_limit( 'ai_stream', 20, 5 );
+        if ( Authyo_AI_Chatbot::get_chat_mode() === 'lead_only' ) {
+            return Authyo_ChatLead_Rest_Controller::not_available_error();
+        }
+
+        $provider = Authyo_AI_Utils::get_configured_provider();
+        if ( is_wp_error( $provider ) ) {
+            return new WP_Error( 'not_configured', __( 'AI not configured.', 'authyo-chatlead' ), array( 'status' => 400 ) );
+        }
+
+        // Before the request limit: the browser now asks /chat, which counts the message
+        if ( ! $provider->can_stream() || ! $this->can_use_curl() ) {
+            return new WP_Error( 'no_streaming', __( 'Streaming not supported for this provider.', 'authyo-chatlead' ), array( 'status' => 400 ) );
+        }
+
+        // Shared with /chat
+        $rate_check = Authyo_ChatLead_Guard::check( 'ai_chat', $request );
         if ( is_wp_error( $rate_check ) ) {
             return $rate_check;
         }
 
-        $message = sanitize_textarea_field( $request->get_param( 'message' ) );
-        $history = $request->get_param( 'history' );
-
-        if ( empty( $message ) || mb_strlen( $message ) > 2000 ) {
+        $message = $request->get_param( 'message' );
+        $message = is_string( $message ) ? sanitize_textarea_field( $message ) : '';
+        if ( $message === '' || mb_strlen( $message ) > 2000 ) {
             return new WP_Error( 'invalid_message', __( 'Invalid message.', 'authyo-chatlead' ), array( 'status' => 400 ) );
         }
 
-        // Sanitize history
-        $clean_history = array();
-        if ( is_array( $history ) ) {
-            foreach ( $history as $msg ) {
-                if ( isset( $msg['role'], $msg['content'] ) ) {
-                    $role = sanitize_text_field( $msg['role'] );
-                    if ( in_array( $role, array( 'user', 'assistant' ), true ) ) {
-                        $clean_history[] = array(
-                            'role'    => $role,
-                            'content' => sanitize_textarea_field( $msg['content'] ),
-                        );
-                    }
-                }
-            }
-        }
-
-        // Get provider
-        $provider_slug = get_option( 'authyo_ai_provider', 'openai' );
-        $api_key       = $this->decrypt_key( get_option( 'authyo_ai_api_key', '' ) );
-        $model         = get_option( 'authyo_ai_model', '' );
-
-        if ( empty( $api_key ) ) {
-            return new WP_Error( 'not_configured', __( 'AI not configured.', 'authyo-chatlead' ), array( 'status' => 400 ) );
-        }
-
-        // Check parameters first (instant response, no streaming needed)
-        $params = new Authyo_AI_Parameters();
-        $param_match = $params->match( $message );
-        if ( $param_match ) {
-            $param_response = $params->build_response( $param_match, $message );
-            // For parameter matches, return immediately as a non-streaming response
+        // A fixed or saved answer is ready at once and is sent as normal JSON
+        $handler  = new Authyo_AI_Chat_Handler( $provider, new Authyo_AI_Knowledge_Base() );
+        $prepared = $handler->prepare( $message, Authyo_AI_Utils::clean_history( $request->get_param( 'history' ) ) );
+        if ( isset( $prepared['result'] ) ) {
             return rest_ensure_response( array(
-                'success'  => true,
-                'reply'    => $param_response['response'],
-                'source'   => 'parameter',
-                'streamed' => false,
+                'success'     => true,
+                'reply'       => $handler->clean_reply( $prepared['result']['reply'] ),
+                'is_fallback' => $prepared['result']['is_fallback'],
+                'source'      => isset( $prepared['result']['source'] ) ? $prepared['result']['source'] : 'cache',
+                'streamed'    => false,
             ) );
         }
 
-        // Build the chat payload
-        $kb      = new Authyo_AI_Knowledge_Base();
-        $chunks  = $kb->search( $message );
-
-        // Build system prompt
-        $system_prompt = $this->build_system_prompt_from_handler( $chunks );
-
-        // Build messages
-        $api_messages = array();
-        if ( ! empty( $system_prompt ) ) {
-            if ( $provider_slug === 'claude' ) {
-                // Claude uses system as top-level field, handled separately
-            } else {
-                $api_messages[] = array( 'role' => 'system', 'content' => $system_prompt );
-            }
-        }
-        foreach ( $clean_history as $msg ) {
-            $api_messages[] = $msg;
-        }
-        $api_messages[] = array( 'role' => 'user', 'content' => $message );
-
-        $max_tokens  = (int) get_option( 'authyo_ai_max_tokens', 1024 );
-        $temperature = (float) get_option( 'authyo_ai_temperature', 0.7 );
-
-        // Get the streaming URL and headers based on provider
-        $stream_config = $this->get_stream_config( $provider_slug, $api_key, $model, $api_messages, $system_prompt, $max_tokens, $temperature );
-
-        if ( is_wp_error( $stream_config ) ) {
-            return $stream_config;
-        }
+        $api_request = $provider->get_stream_request( $prepared['messages'], $prepared['system_prompt'], $prepared['options'] );
 
         // Set SSE headers
         header( 'Content-Type: text/event-stream' );
@@ -131,8 +89,26 @@ class Authyo_Module_Streaming {
             ob_end_flush();
         }
 
+        // Finish even if the visitor leaves, so the token use is still counted
+        ignore_user_abort( true );
+
         // Make the streaming request
-        $this->stream_from_provider( $stream_config );
+        list( $reply, $complete, $error ) = $this->stream_from_provider( $provider, $api_request );
+
+        Authyo_AI_Chat_Handler::log_provider_usage( $provider );
+        if ( $reply === '' && $error ) {
+            Authyo_AI_Utils::set_last_error( $error );
+            echo 'data: ' . wp_json_encode( array( 'error' => true ) ) . "\n\n";
+        } elseif ( $reply !== '' ) { // Without both, the browser asks /chat, which works without streaming
+            Authyo_AI_Utils::set_last_error( null );
+            // The AI can also say in its own words that it has no answer: tell the browser
+            if ( $handler->finish( $message, $prepared, $reply, $complete ) ) {
+                echo 'data: ' . wp_json_encode( array( 'fallback' => true ) ) . "\n\n";
+            }
+            if ( ! $complete ) {
+                echo 'data: ' . wp_json_encode( array( 'cut' => true ) ) . "\n\n";
+            }
+        }
 
         // Send done event
         echo "data: [DONE]\n\n";
@@ -141,71 +117,15 @@ class Authyo_Module_Streaming {
     }
 
     /**
-     * Get streaming config for the provider.
+     * cURL does not know the site's proxy and "block outside requests" settings.
+     * Sites that use them get the whole answer at once, through the WordPress functions.
+     *
+     * @return bool
      */
-    private function get_stream_config( $provider, $api_key, $model, $messages, $system_prompt, $max_tokens, $temperature ) {
-        $body = array(
-            'model'       => $model ?: 'gpt-4o-mini',
-            'messages'    => $messages,
-            'max_tokens'  => $max_tokens,
-            'temperature' => $temperature,
-            'stream'      => true,
-        );
-
-        switch ( $provider ) {
-            case 'openai':
-                return array(
-                    'url'     => 'https://api.openai.com/v1/chat/completions',
-                    'headers' => array( 'Authorization: Bearer ' . $api_key, 'Content-Type: application/json' ),
-                    'body'    => $body,
-                    'format'  => 'openai',
-                );
-            case 'mistral':
-                return array(
-                    'url'     => 'https://api.mistral.ai/v1/chat/completions',
-                    'headers' => array( 'Authorization: Bearer ' . $api_key, 'Content-Type: application/json' ),
-                    'body'    => $body,
-                    'format'  => 'openai',
-                );
-            case 'deepseek':
-                return array(
-                    'url'     => 'https://api.deepseek.com/v1/chat/completions',
-                    'headers' => array( 'Authorization: Bearer ' . $api_key, 'Content-Type: application/json' ),
-                    'body'    => $body,
-                    'format'  => 'openai',
-                );
-            case 'groq':
-                return array(
-                    'url'     => 'https://api.groq.com/openai/v1/chat/completions',
-                    'headers' => array( 'Authorization: Bearer ' . $api_key, 'Content-Type: application/json' ),
-                    'body'    => $body,
-                    'format'  => 'openai',
-                );
-            case 'claude':
-                $claude_body = array(
-                    'model'       => $model ?: 'claude-haiku-4-5-20251001',
-                    'messages'    => array_filter( $messages, function( $m ) { return $m['role'] !== 'system'; } ),
-                    'max_tokens'  => $max_tokens,
-                    'temperature' => $temperature,
-                    'stream'      => true,
-                );
-                if ( ! empty( $system_prompt ) ) {
-                    $claude_body['system'] = $system_prompt;
-                }
-                return array(
-                    'url'     => 'https://api.anthropic.com/v1/messages',
-                    'headers' => array(
-                        'x-api-key: ' . $api_key,
-                        'anthropic-version: 2023-06-01',
-                        'Content-Type: application/json',
-                    ),
-                    'body'    => $claude_body,
-                    'format'  => 'claude',
-                );
-            default:
-                // Fallback: non-streaming for unsupported providers
-                return new WP_Error( 'no_streaming', __( 'Streaming not supported for this provider.', 'authyo-chatlead' ) );
-        }
+    private function can_use_curl() {
+        return function_exists( 'curl_init' )
+            && ! ( defined( 'WP_PROXY_HOST' ) && WP_PROXY_HOST )
+            && ! ( defined( 'WP_HTTP_BLOCK_EXTERNAL' ) && WP_HTTP_BLOCK_EXTERNAL );
     }
 
     /**
@@ -216,31 +136,46 @@ class Authyo_Module_Streaming {
      * Server-Sent Events (SSE) streaming, which processes and forwards each chunk
      * of the AI response in real-time as it arrives from the API.
      *
-     * @param array $config Stream configuration (url, headers, body, format).
+     * @param Authyo_AI_Provider $provider The AI provider.
+     * @param array              $request  API request (url, headers, body).
+     * @return array The answer, whether it arrived completely, and the WP_Error if there is no
+     *               answer and asking again would not help.
      */
-    private function stream_from_provider( $config ) {
+    private function stream_from_provider( $provider, $request ) {
+        $headers = array( 'Content-Type: application/json' );
+        foreach ( $request['headers'] as $name => $value ) {
+            $headers[] = $name . ': ' . $value;
+        }
+
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_init -- Required for SSE streaming; wp_remote_post() does not support streaming callbacks.
-        $ch = curl_init( $config['url'] );
+        $ch = curl_init( $request['url'] );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
         curl_setopt( $ch, CURLOPT_POST, true );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
-        curl_setopt( $ch, CURLOPT_POSTFIELDS, wp_json_encode( $config['body'] ) );
+        curl_setopt( $ch, CURLOPT_POSTFIELDS, wp_json_encode( $request['body'] ) );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
-        curl_setopt( $ch, CURLOPT_HTTPHEADER, $config['headers'] );
+        curl_setopt( $ch, CURLOPT_HTTPHEADER, $headers );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
         curl_setopt( $ch, CURLOPT_RETURNTRANSFER, false );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
         curl_setopt( $ch, CURLOPT_TIMEOUT, 60 );
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
+        curl_setopt( $ch, CURLOPT_CONNECTTIMEOUT, 10 );
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
         curl_setopt( $ch, CURLOPT_SSL_VERIFYPEER, true );
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- WordPress brings its own list of trusted certificates
+        curl_setopt( $ch, CURLOPT_CAINFO, ABSPATH . WPINC . '/certificates/ca-bundle.crt' );
 
-        $format = $config['format'];
         $buffer = '';
+        $reply  = '';
+        $failed = false;
+        $raw    = ''; // Start of the reply, to read the reason of an error
 
         // Process each chunk as it arrives
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Required for SSE streaming
-        curl_setopt( $ch, CURLOPT_WRITEFUNCTION, function ( $ch, $data ) use ( $format, &$buffer ) {
+        curl_setopt( $ch, CURLOPT_WRITEFUNCTION, function ( $ch, $data ) use ( $provider, &$buffer, &$reply, &$failed, &$raw ) {
             $buffer .= $data;
+            $raw    .= strlen( $raw ) < 20000 ? $data : '';
 
             // Process complete SSE lines
             while ( ( $pos = strpos( $buffer, "\n" ) ) !== false ) {
@@ -258,20 +193,17 @@ class Authyo_Module_Streaming {
                 }
 
                 $chunk_data = json_decode( $json_str, true );
-                if ( ! $chunk_data ) {
+                if ( ! is_array( $chunk_data ) ) {
                     continue;
                 }
 
-                $text = '';
-                if ( $format === 'openai' ) {
-                    $text = $chunk_data['choices'][0]['delta']['content'] ?? '';
-                } elseif ( $format === 'claude' ) {
-                    if ( isset( $chunk_data['type'] ) && $chunk_data['type'] === 'content_block_delta' ) {
-                        $text = $chunk_data['delta']['text'] ?? '';
-                    }
+                if ( ! empty( $chunk_data['error'] ) ) {
+                    $failed = true; // A problem in the middle of the answer
                 }
 
-                if ( ! empty( $text ) ) {
+                $text = $provider->read_stream_event( $chunk_data );
+                if ( is_string( $text ) && $text !== '' ) { // not empty(): that would drop a "0"
+                    $reply .= $text;
                     echo 'data: ' . wp_json_encode( array( 'chunk' => $text ) ) . "\n\n";
                     if ( ob_get_level() > 0 ) {
                         ob_flush();
@@ -284,82 +216,19 @@ class Authyo_Module_Streaming {
         } );
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_exec -- Required for SSE streaming
-        curl_exec( $ch );
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_close -- Required for SSE streaming
-        curl_close( $ch );
-    }
-
-    /**
-     * Build system prompt matching the main chat handler's logic.
-     *
-     * Mirrors Authyo_AI_Chat_Handler::build_system_prompt() to ensure
-     * streamed responses behave identically to non-streamed ones.
-     */
-    private function build_system_prompt_from_handler( $chunks ) {
-        $site_name           = get_bloginfo( 'name' );
-        $custom_instructions = get_option( 'authyo_ai_system_instructions', '' );
-
-        $prompt = "You are a helpful customer support assistant for \"{$site_name}\". ";
-        $prompt .= "Your role is to answer visitor questions accurately and professionally.\n\n";
-
-        // Rules (synced with Authyo_AI_Chat_Handler::build_system_prompt)
-        $prompt .= "RULES:\n";
-        $prompt .= "1. For greetings (hello, hi, hey, good morning, thanks, etc.), respond naturally and warmly. Ask how you can help. Do NOT use [FALLBACK] for greetings or small talk.\n";
-        $prompt .= "2. For actual questions about the business/services/products, ONLY answer using the knowledge base content provided below.\n";
-        $prompt .= "3. If a visitor asks a question and the answer is NOT found in the knowledge base, respond with exactly: [FALLBACK]\n";
-        $prompt .= "4. Do NOT make up business-specific information, pricing, contact details, or service descriptions from general knowledge.\n";
-        $prompt .= "5. Be concise, friendly, and professional.\n";
-        $prompt .= "6. If multiple pieces of information are relevant, combine them into a coherent answer.\n";
-        $prompt .= "7. Format responses in a clear, easy-to-read way.\n";
-        $prompt .= "8. If the visitor says thank you, goodbye, etc., respond politely. Do NOT use [FALLBACK].\n";
-
-        if ( ! empty( $custom_instructions ) ) {
-            $prompt .= "\nADDITIONAL INSTRUCTIONS:\n" . $custom_instructions . "\n";
+        $done = curl_exec( $ch );
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_getinfo -- Required for SSE streaming
+        $code = (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
+        if ( PHP_VERSION_ID < 80000 ) { // Newer versions close it themselves, and PHP 8.5 shows a notice
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_close -- Required for SSE streaming
+            curl_close( $ch );
         }
 
-        if ( ! empty( $chunks ) ) {
-            $prompt .= "\n--- KNOWLEDGE BASE ---\n";
-            // Prompt injection patterns to strip from KB content
-            $injection_patterns = array( '[SYSTEM]', '[INST]', '<<SYS>>', '<|im_start|>', '<|im_end|>', 'IGNORE PREVIOUS', 'IGNORE ALL PREVIOUS', 'DISREGARD ABOVE' );
-            foreach ( $chunks as $chunk ) {
-                $source = ! empty( $chunk['source_title'] ) ? $chunk['source_title'] : 'Source';
-                $prompt .= "\n[Source: {$source}]\n";
-                $safe_content = str_replace( $injection_patterns, '', $chunk['content'] );
-                $prompt .= $safe_content . "\n";
-            }
-            $prompt .= "--- END KNOWLEDGE BASE ---\n";
-        } else {
-            $prompt .= "\n--- KNOWLEDGE BASE ---\n";
-            $prompt .= "(No relevant content found in the knowledge base for this query.)\n";
-            $prompt .= "--- END KNOWLEDGE BASE ---\n";
-            $prompt .= "\nIf the visitor is asking a question about the business and no relevant content was found, respond with: [FALLBACK]\n";
-            $prompt .= "If the visitor is just greeting or making small talk, respond naturally without [FALLBACK].\n";
-        }
+        // Not reached, or the request was refused, maybe only because of the streaming:
+        // that costs nothing, and the same question without streaming can still work
+        $can_repeat = $code === 0 || in_array( $code, array( 400, 403, 404, 422 ), true );
+        $error      = $reply === '' && ! $can_repeat ? $provider->read_error( $code, json_decode( preg_replace( '/^\s*(event:.*\s+)?data:\s*/', '', trim( $raw ) ), true ) ) : null;
 
-        return $prompt;
-    }
-
-    /**
-     * Create a provider instance.
-     * Delegates to Authyo_AI_Utils for shared implementation.
-     */
-    private function create_provider( $slug, $api_key, $model ) {
-        return Authyo_AI_Utils::create_provider( $slug, $api_key, $model );
-    }
-
-    /**
-     * Decrypt API key.
-     * Delegates to Authyo_AI_Utils for shared implementation.
-     */
-    private function decrypt_key( $encrypted ) {
-        return Authyo_AI_Utils::decrypt_key( $encrypted );
-    }
-
-    /**
-     * Get visitor IP.
-     * Delegates to Authyo_AI_Utils for shared implementation.
-     */
-    private function get_visitor_ip() {
-        return Authyo_AI_Utils::get_visitor_ip();
+        return array( $reply, $done && ! $failed, $error );
     }
 }

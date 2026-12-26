@@ -23,31 +23,6 @@ class Authyo_Module_Usage_Tracker {
      */
     const TABLE = 'authyo_ai_usage_log';
 
-    /**
-     * Admin page hook suffix.
-     *
-     * @var string
-     */
-    private $page_hook = '';
-
-    /**
-     * REST namespace.
-     *
-     * @var string
-     */
-    private $namespace = 'authyo-chatlead/v1';
-
-    /**
-     * Register all hooks via the plugin loader.
-     *
-     * @param Authyo_ChatLead_Loader $loader The plugin loader instance.
-     */
-    public function init( $loader ) {
-        $loader->add_action( 'admin_menu',            $this, 'add_admin_menu' );
-        $loader->add_action( 'admin_enqueue_scripts', $this, 'enqueue_assets' );
-        $loader->add_action( 'rest_api_init',         $this, 'register_rest_routes' );
-    }
-
     // -------------------------------------------------------------------------
     // Table creation
     // -------------------------------------------------------------------------
@@ -95,7 +70,7 @@ class Authyo_Module_Usage_Tracker {
         $checked = true;
 
         $table = $wpdb->prefix . self::TABLE;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $table ) ) !== $table ) {
             self::create_table();
         }
@@ -115,7 +90,7 @@ class Authyo_Module_Usage_Tracker {
      *     @type int    $completion_tokens Tokens used in completion.
      *     @type int    $total_tokens      Total tokens.
      *     @type float  $estimated_cost    Estimated cost in USD.
-     *     @type string $request_type      'chat', 'parameter_format', or 'test'.
+     *     @type string $request_type      'chat', 'parameter_format', 'test', or without tokens 'cache' and 'parameter'.
      * }
      * @return int|false Inserted row ID or false on failure.
      */
@@ -141,7 +116,7 @@ class Authyo_Module_Usage_Tracker {
             $estimated_cost = $this->estimate_cost( $provider, $model, $prompt_tokens, $completion_tokens );
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
         $result = $wpdb->insert(
             $table,
             array(
@@ -160,6 +135,27 @@ class Authyo_Module_Usage_Tracker {
         return $result ? $wpdb->insert_id : false;
     }
 
+    /**
+     * Count an answer that was given without asking the AI.
+     *
+     * @param string $type 'cache' for a saved answer, 'parameter' for a fixed answer.
+     */
+    public static function count_free_answer( $type ) {
+        ( new self() )->log_usage( array( 'request_type' => $type ) );
+    }
+
+    /**
+     * Delete old rows, but keep two months for the statistics.
+     *
+     * @param int $days Age in days.
+     */
+    public static function delete_old( $days ) {
+        global $wpdb;
+        $table = $wpdb->prefix . self::TABLE;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
+        $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE date < DATE_SUB( %s, INTERVAL %d DAY )", current_time( 'Y-m-d' ), max( 62, (int) $days ) ) );
+    }
+
     // -------------------------------------------------------------------------
     // Stats queries
     // -------------------------------------------------------------------------
@@ -175,7 +171,7 @@ class Authyo_Module_Usage_Tracker {
         $table = esc_sql( $wpdb->prefix . self::TABLE );
         $today = current_time( 'Y-m-d' );
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
         $row = $wpdb->get_row(
             $wpdb->prepare(
                 "SELECT
@@ -185,7 +181,7 @@ class Authyo_Module_Usage_Tracker {
                     SUM(estimated_cost)    AS estimated_cost,
                     COUNT(*)               AS requests
                 FROM {$table}
-                WHERE date = %s",
+                WHERE provider <> '' AND date = %s",
                 $today
             ),
             ARRAY_A
@@ -207,7 +203,7 @@ class Authyo_Module_Usage_Tracker {
         $month_start = current_time( 'Y-m-01' );
         $month_end   = current_time( 'Y-m-t' );
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
         $row = $wpdb->get_row(
             $wpdb->prepare(
                 "SELECT
@@ -217,7 +213,7 @@ class Authyo_Module_Usage_Tracker {
                     SUM(estimated_cost)    AS estimated_cost,
                     COUNT(*)               AS requests
                 FROM {$table}
-                WHERE date BETWEEN %s AND %s",
+                WHERE provider <> '' AND date BETWEEN %s AND %s",
                 $month_start,
                 $month_end
             ),
@@ -226,39 +222,6 @@ class Authyo_Module_Usage_Tracker {
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
         return $this->normalise_stat_row( $row );
-    }
-
-    /**
-     * Get daily breakdown for the last N days.
-     *
-     * @param int $days Number of days to look back.
-     * @return array Array of { date, total_tokens, estimated_cost, requests }
-     */
-    public function get_daily_stats( $days = 30 ) {
-        global $wpdb;
-
-        $days  = absint( $days );
-        $table = esc_sql( $wpdb->prefix . self::TABLE );
-
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT
-                    date,
-                    SUM(total_tokens)   AS total_tokens,
-                    SUM(estimated_cost) AS estimated_cost,
-                    COUNT(*)            AS requests
-                FROM {$table}
-                WHERE date >= DATE_SUB(CURDATE(), INTERVAL %d DAY)
-                GROUP BY date
-                ORDER BY date ASC",
-                $days
-            ),
-            ARRAY_A
-        );
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-
-        return is_array( $rows ) ? $rows : array();
     }
 
     /**
@@ -271,7 +234,7 @@ class Authyo_Module_Usage_Tracker {
 
         $table = esc_sql( $wpdb->prefix . self::TABLE );
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
         $rows = $wpdb->get_results(
             "SELECT
                 provider,
@@ -279,6 +242,7 @@ class Authyo_Module_Usage_Tracker {
                 SUM(estimated_cost) AS estimated_cost,
                 COUNT(*)            AS requests
             FROM {$table}
+            WHERE provider <> ''
             GROUP BY provider
             ORDER BY total_tokens DESC",
             ARRAY_A
@@ -288,56 +252,6 @@ class Authyo_Module_Usage_Tracker {
         return is_array( $rows ) ? $rows : array();
     }
 
-    /**
-     * Calculate tokens saved by response cache hits and parameter hits.
-     *
-     * Approximates savings: each cache/parameter hit avoids an average AI
-     * request. We use the average tokens-per-request from the usage log as
-     * the saving per hit.
-     *
-     * @return array { cache_hits, param_hits, tokens_saved_cache, tokens_saved_params }
-     */
-    public function get_savings_stats() {
-        global $wpdb;
-
-        $savings = array(
-            'cache_hits'          => 0,
-            'param_hits'          => 0,
-            'tokens_saved_cache'  => 0,
-            'tokens_saved_params' => 0,
-        );
-
-        // Average tokens per real AI request (for estimation)
-        $usage_table = esc_sql( $wpdb->prefix . self::TABLE );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-        $avg = (float) $wpdb->get_var(
-            "SELECT AVG(total_tokens) FROM {$usage_table} WHERE request_type = 'chat'" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        );
-        $avg_tokens = $avg > 0 ? $avg : 500; // sensible default
-
-        // Cache hits
-        $cache_table = esc_sql( $wpdb->prefix . 'authyo_ai_response_cache' );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time table existence check; not cacheable
-        if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $cache_table ) ) === $cache_table ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
-            $cache_hits = (int) $wpdb->get_var( "SELECT SUM(hit_count) FROM {$cache_table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $savings['cache_hits']         = $cache_hits;
-            $savings['tokens_saved_cache'] = (int) round( $cache_hits * $avg_tokens );
-        }
-
-        // Parameter hits
-        $params_table = esc_sql( $wpdb->prefix . 'authyo_ai_parameters' );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time table existence check; not cacheable
-        if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $params_table ) ) === $params_table ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
-            $param_hits = (int) $wpdb->get_var( "SELECT SUM(hit_count) FROM {$params_table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $savings['param_hits']          = $param_hits;
-            $savings['tokens_saved_params'] = (int) round( $param_hits * $avg_tokens );
-        }
-
-        return $savings;
-    }
-
     // -------------------------------------------------------------------------
     // Cost estimation
     // -------------------------------------------------------------------------
@@ -345,7 +259,7 @@ class Authyo_Module_Usage_Tracker {
     /**
      * Estimate USD cost for a request.
      *
-     * Pricing is per 1 million tokens (approximate public rates at launch).
+     * Pricing is per 1 million tokens (public prices of December 2026; the higher one where a provider has two).
      *
      * @param string $provider          Provider slug.
      * @param string $model             Model identifier.
@@ -362,8 +276,8 @@ class Authyo_Module_Usage_Tracker {
             // Fallback to provider-level defaults
             $provider_defaults = array(
                 'openai'   => array( 'input' => 0.15, 'output' => 0.60 ),
-                'claude'   => array( 'input' => 3.00, 'output' => 15.00 ),
-                'gemini'   => array( 'input' => 0.10, 'output' => 0.40 ),
+                'claude'   => array( 'input' => 2.00, 'output' => 10.00 ),
+                'gemini'   => array( 'input' => 0.30, 'output' => 2.50 ),
                 'mistral'  => array( 'input' => 0.10, 'output' => 0.30 ),
                 'deepseek' => array( 'input' => 0.27, 'output' => 1.10 ),
                 'groq'     => array( 'input' => 0.05, 'output' => 0.10 ),
@@ -387,306 +301,95 @@ class Authyo_Module_Usage_Tracker {
      */
     private function get_pricing() {
         return array(
-            'gpt-4o-mini'                   => array( 'input' => 0.15,  'output' => 0.60 ),
-            'gpt-4o'                         => array( 'input' => 2.50,  'output' => 10.00 ),
-            'gpt-4.1-nano'                   => array( 'input' => 0.10,  'output' => 0.40 ),
-            'gpt-4.1-mini'                   => array( 'input' => 0.40,  'output' => 1.60 ),
-            'gpt-4.1'                        => array( 'input' => 2.00,  'output' => 8.00 ),
-            'claude-haiku-4-5-20251001'      => array( 'input' => 0.80,  'output' => 4.00 ),
-            'claude-sonnet-4-6'              => array( 'input' => 3.00,  'output' => 15.00 ),
-            'claude-opus-4-6'                => array( 'input' => 15.00, 'output' => 75.00 ),
-            'mistral-small-latest'           => array( 'input' => 0.10,  'output' => 0.30 ),
-            'mistral-large-latest'           => array( 'input' => 2.00,  'output' => 6.00 ),
-            'deepseek-chat'                  => array( 'input' => 0.27,  'output' => 1.10 ),
-            'gemini-2.0-flash'               => array( 'input' => 0.10,  'output' => 0.40 ),
+            'gpt-6-luna'                => array( 'input' => 0.1, 'output' => 0.5 ),
+            'gpt-6.1-terra'             => array( 'input' => 1, 'output' => 5 ),
+            'gpt-6.2-sol'               => array( 'input' => 2, 'output' => 10 ),
+            'gpt-6.3-astra'             => array( 'input' => 8, 'output' => 40 ),
+            'claude-haiku-5-5'          => array( 'input' => 0.1, 'output' => 0.5 ),
+            'claude-sonnet-5-6'         => array( 'input' => 2, 'output' => 10 ),
+            'claude-opus-5-6'           => array( 'input' => 4, 'output' => 20 ),
+            'claude-haiku-4-5-20251001' => array( 'input' => 1, 'output' => 5 ),
+            'claude-sonnet-4-6'         => array( 'input' => 3, 'output' => 15 ),
+            'claude-opus-4-6'           => array( 'input' => 5, 'output' => 25 ),
+            'gemini-3.5-flash-lite'     => array( 'input' => 0.3, 'output' => 2.5 ),
+            'gemini-3.8-flash'          => array( 'input' => 1.5, 'output' => 7.5 ),
+            'gemini-4-carbon'           => array( 'input' => 4, 'output' => 20 ),
+            'mistral-small-latest'      => array( 'input' => 0.15, 'output' => 0.6 ),
+            'mistral-medium-latest'     => array( 'input' => 1.5, 'output' => 7.5 ),
+            'ministral-8b-latest'       => array( 'input' => 0.15, 'output' => 0.15 ),
+            'mistral-large-4-0'         => array( 'input' => 0.7, 'output' => 2.1 ),
+            'deepseek-flash'            => array( 'input' => 0.3, 'output' => 1.2 ),
+            'deepseek-v4-pro'           => array( 'input' => 1.32, 'output' => 3.96 ),
+            'openai/gpt-oss-120b'       => array( 'input' => 0.33, 'output' => 0.71 ),
+            'openai/gpt-oss-20b'        => array( 'input' => 0.17, 'output' => 0.36 ),
+            'command-r7b-12-2024'       => array( 'input' => 0.0375, 'output' => 0.15 ),
+            'command-r-08-2024'         => array( 'input' => 0.15, 'output' => 0.6 ),
+            'command-r-plus-08-2024'    => array( 'input' => 2.5, 'output' => 10 ),
+            'command-a-03-2025'         => array( 'input' => 2.5, 'output' => 10 ),
         );
     }
 
     // -------------------------------------------------------------------------
-    // Admin menu & page
+    // Admin page
     // -------------------------------------------------------------------------
 
     /**
-     * Register "Usage & Costs" submenu under Authyo ChatLead.
-     */
-    public function add_admin_menu() {
-        $this->page_hook = add_submenu_page(
-            'authyo-chatlead',
-            __( 'Usage & Costs', 'authyo-chatlead' ),
-            __( 'Usage & Costs', 'authyo-chatlead' ),
-            'manage_options',
-            'authyo-chatlead-usage',
-            array( $this, 'render_usage_page' )
-        );
-    }
-
-    /**
-     * Render the Usage & Costs admin page.
+     * Print the "AI Usage and Costs" tab.
      */
     public function render_usage_page() {
-        $today_stats    = $this->get_today_stats();
-        $month_stats    = $this->get_month_stats();
-        $savings        = $this->get_savings_stats();
-        $provider_rows  = $this->get_provider_breakdown();
+        $today     = $this->get_today_stats();
+        $month     = $this->get_month_stats();
+        $rows      = $this->get_provider_breakdown();
+        $providers = Authyo_AI_Utils::get_providers();
+        $cost      = function ( $value ) {
+            return '$' . number_format_i18n( (float) $value, 4 );
+        };
         ?>
-        <div class="wrap authyo-usage-wrap">
-            <h1><?php esc_html_e( 'Usage & Costs', 'authyo-chatlead' ); ?></h1>
-            <p class="description"><?php esc_html_e( 'Track AI API token consumption and estimated spend across all providers.', 'authyo-chatlead' ); ?></p>
+        <p class="description"><?php esc_html_e( 'Tokens are the units in which AI companies count text. 1000 tokens are about 750 English words. Costs are estimates from public list prices; your provider sends the real bill.', 'authyo-chatlead' ); ?></p>
 
-            <!-- Overview stat cards -->
-            <div class="authyo-usage-cards">
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-blue">&#128260;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value"><?php echo esc_html( number_format_i18n( (int) $today_stats['total_tokens'] ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( "Today's Tokens", 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-green">&#36;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value">$<?php echo esc_html( number_format( (float) $today_stats['estimated_cost'], 4 ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( "Today's Cost", 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-purple">&#128200;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value"><?php echo esc_html( number_format_i18n( (int) $month_stats['total_tokens'] ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( 'Month Tokens', 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-orange">&#128176;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value">$<?php echo esc_html( number_format( (float) $month_stats['estimated_cost'], 4 ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( 'Month Cost', 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-teal">&#128190;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value"><?php echo esc_html( number_format_i18n( (int) $savings['tokens_saved_cache'] ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( 'Saved by Cache', 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-                <div class="authyo-usage-card">
-                    <div class="authyo-usage-card-icon authyo-card-yellow">&#9889;</div>
-                    <div class="authyo-usage-card-body">
-                        <div class="authyo-usage-card-value"><?php echo esc_html( number_format_i18n( (int) $savings['tokens_saved_params'] ) ); ?></div>
-                        <div class="authyo-usage-card-label"><?php esc_html_e( 'Saved by Params', 'authyo-chatlead' ); ?></div>
-                    </div>
-                </div>
-
-            </div><!-- /.authyo-usage-cards -->
-
-            <!-- Daily usage chart (last 30 days) -->
-            <div class="authyo-usage-section">
-                <h2><?php esc_html_e( 'Daily Token Usage — Last 30 Days', 'authyo-chatlead' ); ?></h2>
-                <div class="authyo-usage-chart-container">
-                    <canvas id="authyo-usage-chart-daily" height="100"></canvas>
-                </div>
+        <div class="authyo-ai-section">
+            <h2><?php esc_html_e( 'Tokens per Day, Last 30 Days', 'authyo-chatlead' ); ?></h2>
+            <div class="authyo-analytics-chart-container">
+                <canvas id="authyo-chart-tokens" height="100"></canvas>
+                <p class="authyo-no-data" hidden></p>
             </div>
+        </div>
 
-            <!-- Provider breakdown table -->
-            <div class="authyo-usage-section">
-                <h2><?php esc_html_e( 'Provider Breakdown', 'authyo-chatlead' ); ?></h2>
-                <?php if ( empty( $provider_rows ) ) : ?>
-                    <p class="description"><?php esc_html_e( 'No usage data recorded yet. Usage is logged automatically when AI API calls are made.', 'authyo-chatlead' ); ?></p>
-                <?php else : ?>
-                <table class="wp-list-table widefat fixed striped authyo-usage-table">
-                    <thead>
-                        <tr>
-                            <th><?php esc_html_e( 'Provider', 'authyo-chatlead' ); ?></th>
-                            <th><?php esc_html_e( 'Requests', 'authyo-chatlead' ); ?></th>
-                            <th><?php esc_html_e( 'Total Tokens', 'authyo-chatlead' ); ?></th>
-                            <th><?php esc_html_e( 'Est. Cost (USD)', 'authyo-chatlead' ); ?></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ( $provider_rows as $row ) : ?>
-                        <tr>
-                            <td><strong><?php echo esc_html( ucfirst( $row['provider'] ) ); ?></strong></td>
-                            <td><?php echo esc_html( number_format_i18n( (int) $row['requests'] ) ); ?></td>
-                            <td><?php echo esc_html( number_format_i18n( (int) $row['total_tokens'] ) ); ?></td>
-                            <td>$<?php echo esc_html( number_format( (float) $row['estimated_cost'], 4 ) ); ?></td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-                <?php endif; ?>
-            </div>
-
-            <div class="authyo-usage-section authyo-usage-note">
-                <p class="description">
-                    <span class="dashicons dashicons-info"></span>
-                    <?php esc_html_e( 'Cost estimates are based on public list prices (per 1M tokens). Actual billing from your provider may differ due to discounts, taxes, or rate changes.', 'authyo-chatlead' ); ?>
-                </p>
-            </div>
-        </div><!-- /.wrap -->
-
-        <?php
-        wp_add_inline_script( 'chartjs',
-            'window.authyoUsageData = ' . wp_json_encode( array(
-                'restUrl' => esc_url_raw( rest_url( $this->namespace . '/ai/usage-stats' ) ),
-                'nonce'   => wp_create_nonce( 'wp_rest' ),
-            ) ) . ';',
-            'before'
-        );
-    }
-
-    // -------------------------------------------------------------------------
-    // Asset enqueuing
-    // -------------------------------------------------------------------------
-
-    /**
-     * Enqueue Chart.js and the usage-tracker JS/CSS on the usage page only.
-     *
-     * @param string $hook Current admin page hook.
-     */
-    public function enqueue_assets( $hook ) {
-        if ( $hook !== 'authyo-chatlead_page_authyo-chatlead-usage' ) {
-            return;
-        }
-
-        // Chart.js (bundled locally)
-        wp_enqueue_script(
-            'chartjs',
-            AUTHYO_CHATLEAD_URL . 'admin/js/vendor/chart.umd.min.js',
-            array(),
-            '4.4.0',
-            true
-        );
-
-        // Inline usage chart script (no separate file needed)
-        wp_add_inline_script( 'chartjs', $this->get_inline_usage_js(), 'after' );
-
-        // Shared analytics CSS covers usage page too
-        wp_enqueue_style(
-            'authyo-analytics',
-            AUTHYO_CHATLEAD_URL . 'admin/css/authyo-analytics.css',
-            array(),
-            AUTHYO_CHATLEAD_VERSION
-        );
-    }
-
-    /**
-     * Returns the inline JS that renders the daily usage chart.
-     *
-     * @return string JavaScript snippet.
-     */
-    private function get_inline_usage_js() {
-        return <<<'JS'
-document.addEventListener('DOMContentLoaded', function () {
-    if (typeof window.authyoUsageData === 'undefined') return;
-
-    var data = window.authyoUsageData;
-
-    fetch(data.restUrl, {
-        headers: {
-            'X-WP-Nonce': data.nonce,
-            'Content-Type': 'application/json'
-        }
-    })
-    .then(function (r) { return r.json(); })
-    .then(function (res) {
-        if (!res || !res.daily_stats) return;
-
-        var labels  = res.daily_stats.map(function (d) { return d.date; });
-        var tokens  = res.daily_stats.map(function (d) { return parseInt(d.total_tokens, 10) || 0; });
-
-        var ctx = document.getElementById('authyo-usage-chart-daily');
-        if (!ctx) return;
-
-        new Chart(ctx, {
-            type: 'bar',
-            data: {
-                labels: labels,
-                datasets: [{
-                    label: 'Tokens',
-                    data: tokens,
-                    backgroundColor: 'rgba(34, 113, 177, 0.7)',
-                    borderColor: '#2271b1',
-                    borderWidth: 1
-                }]
-            },
-            options: {
-                responsive: true,
-                plugins: {
-                    legend: { display: false }
-                },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        ticks: {
-                            callback: function (v) {
-                                return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : v;
-                            }
-                        }
+        <div class="authyo-ai-section">
+            <h2><?php esc_html_e( 'Use and Costs', 'authyo-chatlead' ); ?></h2>
+            <table class="widefat striped authyo-usage-table">
+                <thead>
+                    <tr>
+                        <th scope="col"><?php esc_html_e( 'Period or provider', 'authyo-chatlead' ); ?></th>
+                        <th scope="col"><?php esc_html_e( 'Requests', 'authyo-chatlead' ); ?></th>
+                        <th scope="col"><?php esc_html_e( 'Tokens', 'authyo-chatlead' ); ?></th>
+                        <th scope="col"><?php esc_html_e( 'Estimated cost (USD)', 'authyo-chatlead' ); ?></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php
+                    $lines = array(
+                        array( __( 'Today', 'authyo-chatlead' ), $today ),
+                        array( __( 'This month', 'authyo-chatlead' ), $month ),
+                    );
+                    foreach ( $rows as $row ) {
+                        $name    = isset( $providers[ $row['provider'] ] ) ? $providers[ $row['provider'] ]['name'] : $row['provider'];
+                        /* translators: %s: AI provider */
+                        $lines[] = array( sprintf( __( '%s, in total', 'authyo-chatlead' ), $name ), $row );
                     }
-                }
-            }
-        });
-    })
-    .catch(function (e) { console.warn('Authyo usage chart error', e); });
-});
-JS;
-    }
-
-    // -------------------------------------------------------------------------
-    // REST endpoint
-    // -------------------------------------------------------------------------
-
-    /**
-     * Register the GET /ai/usage-stats REST endpoint.
-     */
-    public function register_rest_routes() {
-        register_rest_route( $this->namespace . '/ai', '/usage-stats', array(
-            'methods'             => 'GET',
-            'callback'            => array( $this, 'rest_usage_stats' ),
-            'permission_callback' => array( $this, 'check_admin' ),
-        ) );
-    }
-
-    /**
-     * Admin permission check.
-     *
-     * @param WP_REST_Request $request The request.
-     * @return bool|WP_Error
-     */
-    public function check_admin( $request ) {
-        if ( ! current_user_can( 'manage_options' ) ) {
-            return false;
-        }
-
-        $nonce = $request->get_header( 'X-WP-Nonce' );
-        if ( ! $nonce || ! wp_verify_nonce( $nonce, 'wp_rest' ) ) {
-            return new WP_Error( 'rest_forbidden', __( 'Nonce verification failed.', 'authyo-chatlead' ), array( 'status' => 403 ) );
-        }
-
-        return true;
-    }
-
-    /**
-     * Handle GET /ai/usage-stats — returns daily stats, provider breakdown, savings.
-     *
-     * @return WP_REST_Response
-     */
-    public function rest_usage_stats() {
-        return rest_ensure_response( array(
-            'success'            => true,
-            'daily_stats'        => $this->get_daily_stats( 30 ),
-            'provider_breakdown' => $this->get_provider_breakdown(),
-            'savings'            => $this->get_savings_stats(),
-            'today'              => $this->get_today_stats(),
-            'month'              => $this->get_month_stats(),
-        ) );
+                    foreach ( $lines as $line ) :
+                        ?>
+                        <tr>
+                            <th scope="row"><?php echo esc_html( $line[0] ); ?></th>
+                            <td><?php echo esc_html( number_format_i18n( (int) $line[1]['requests'] ) ); ?></td>
+                            <td><?php echo esc_html( number_format_i18n( (int) $line[1]['total_tokens'] ) ); ?></td>
+                            <td><?php echo esc_html( $cost( $line[1]['estimated_cost'] ) ); ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php
     }
 
     // -------------------------------------------------------------------------

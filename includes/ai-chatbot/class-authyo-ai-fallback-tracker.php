@@ -42,7 +42,7 @@ class Authyo_AI_Fallback_Tracker {
         $table = $this->get_table_name();
 
         // Normalise: lowercase + trim, then hash.
-        $normalised = strtolower( trim( $question ) );
+        $normalised = Authyo_AI_Utils::lower( trim( $question ) );
         if ( empty( $normalised ) ) {
             return false;
         }
@@ -51,10 +51,10 @@ class Authyo_AI_Fallback_Tracker {
         $now  = current_time( 'mysql' );
 
         // Attempt to increment an existing record first.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
         $updated = $wpdb->query(
             $wpdb->prepare(
-                "UPDATE {$table} SET hit_count = hit_count + 1, last_asked = %s WHERE question_hash = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "UPDATE {$table} SET hit_count = hit_count + 1, last_asked = %s, resolved = 0 WHERE question_hash = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $now,
                 $hash
             )
@@ -62,10 +62,10 @@ class Authyo_AI_Fallback_Tracker {
 
         if ( $updated ) {
             // Return the ID of the row we just updated.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
             return (int) $wpdb->get_var(
                 $wpdb->prepare(
-                    "SELECT id FROM {$table} WHERE question_hash = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                    "SELECT id FROM {$table} WHERE question_hash = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                     $hash
                 )
             );
@@ -75,7 +75,7 @@ class Authyo_AI_Fallback_Tracker {
         // Truncate the original question to the column limit (500 chars).
         $stored_question = mb_substr( sanitize_text_field( $question ), 0, 500 );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
         $result = $wpdb->insert(
             $table,
             array(
@@ -92,81 +92,15 @@ class Authyo_AI_Fallback_Tracker {
     }
 
     /**
-     * Retrieve a paginated list of fallback gap records.
+     * Delete questions that nobody asked for some time. They can contain personal details.
      *
-     * @param array $args {
-     *     Optional query arguments.
-     *
-     *     @type int    $page      Page number (1-based). Default 1.
-     *     @type int    $per_page  Rows per page. Default 20.
-     *     @type bool   $resolved  When set, filter to resolved (true) or
-     *                             unresolved (false) records. Omit to return all.
-     *     @type string $order_by  Column to sort by: 'hit_count' (default) or
-     *                             'last_asked'.
-     * }
-     * @return array Array of gap rows as associative arrays.
+     * @param int $days Age in days.
      */
-    public function get_gaps( $args = array() ) {
+    public function delete_old( $days ) {
         global $wpdb;
-        $table = esc_sql( $this->get_table_name() );
-
-        $defaults = array(
-            'page'     => 1,
-            'per_page' => 20,
-            'resolved' => null,
-            'order_by' => 'hit_count',
-        );
-
-        $args     = wp_parse_args( $args, $defaults );
-        $page     = max( 1, (int) $args['page'] );
-        $per_page = max( 1, (int) $args['per_page'] );
-        $offset   = ( $page - 1 ) * $per_page;
-
-        // Whitelist the ORDER BY column to prevent SQL injection.
-        $allowed_order = array( 'hit_count', 'last_asked' );
-        $order_col     = esc_sql( in_array( $args['order_by'], $allowed_order, true ) ? $args['order_by'] : 'hit_count' );
-
-        list( $where, $values ) = $this->build_where_clause( $args );
-
-        $values[] = $per_page;
-        $values[] = $offset;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $results = $wpdb->get_results(
-            $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-                "SELECT * FROM {$table}{$where} ORDER BY {$order_col} DESC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $values
-            ),
-            ARRAY_A
-        );
-
-        return $results ? $results : array();
-    }
-
-    /**
-     * Get the total number of gap records matching the given filters.
-     *
-     * Accepts the same $args as {@see get_gaps()}.
-     *
-     * @param array $args Optional filter arguments.
-     * @return int Total matching row count.
-     */
-    public function get_total_count( $args = array() ) {
-        global $wpdb;
-        $table = esc_sql( $this->get_table_name() );
-
-        list( $where, $values ) = $this->build_where_clause( $args );
-
-        if ( empty( $values ) ) {
-            return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}{$where}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        }
-
-        return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->prepare(
-                "SELECT COUNT(*) FROM {$table}{$where}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-                $values
-            )
-        );
+        $table = $this->get_table_name();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
+        $wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE last_asked < DATE_SUB( %s, INTERVAL %d DAY )", current_time( 'mysql' ), max( 1, (int) $days ) ) );
     }
 
     /**
@@ -183,10 +117,10 @@ class Authyo_AI_Fallback_Tracker {
 
         $limit = max( 1, (int) $limit );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
         $results = $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT * FROM {$table} WHERE resolved = 0 ORDER BY hit_count DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "SELECT * FROM {$table} WHERE resolved = 0 ORDER BY hit_count DESC, id DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $limit
             ),
             ARRAY_A
@@ -196,59 +130,31 @@ class Authyo_AI_Fallback_Tracker {
     }
 
     /**
-     * Mark a fallback gap as resolved.
+     * Number of questions without an answer.
+     *
+     * @return int
+     */
+    public function count_unresolved() {
+        global $wpdb;
+        $table = esc_sql( $this->get_table_name() );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
+        return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE resolved = 0" );
+    }
+
+    /**
+     * Delete a question from the list.
      *
      * Admins call this after they have added the appropriate content to the
-     * knowledge base so the question will be answered correctly in future.
-     *
-     * @param int $id The gap record primary key.
-     * @return int|false Number of rows updated, or false on failure.
-     */
-    public function mark_resolved( $id ) {
-        global $wpdb;
-        $table = $this->get_table_name();
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        return $wpdb->update(
-            $table,
-            array( 'resolved' => 1 ),
-            array( 'id' => (int) $id ),
-            array( '%d' ),
-            array( '%d' )
-        );
-    }
-
-    /**
-     * Mark a previously-resolved gap as unresolved.
-     *
-     * @param int $id The gap record primary key.
-     * @return int|false Number of rows updated, or false on failure.
-     */
-    public function mark_unresolved( $id ) {
-        global $wpdb;
-        $table = $this->get_table_name();
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        return $wpdb->update(
-            $table,
-            array( 'resolved' => 0 ),
-            array( 'id' => (int) $id ),
-            array( '%d' ),
-            array( '%d' )
-        );
-    }
-
-    /**
-     * Delete a single gap record by its primary key.
+     * knowledge base. The text is removed, because it can hold personal data.
      *
      * @param int $id The gap record primary key.
      * @return int|false Number of rows deleted, or false on failure.
      */
-    public function delete_gap( $id ) {
+    public function delete_question( $id ) {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->delete( $table, array( 'id' => (int) $id ), array( '%d' ) );
     }
 
@@ -282,30 +188,4 @@ class Authyo_AI_Fallback_Tracker {
         dbDelta( $sql );
     }
 
-    // -------------------------------------------------------------------------
-    // Private helpers
-    // -------------------------------------------------------------------------
-
-    /**
-     * Build a parameterised WHERE clause from filter args.
-     *
-     * @param array $args Filter arguments (see {@see get_gaps()}).
-     * @return array {
-     *     @type string $0 WHERE clause string (empty or " WHERE ...").
-     *     @type array  $1 Ordered values for $wpdb->prepare().
-     * }
-     */
-    private function build_where_clause( $args ) {
-        $conditions = array();
-        $values     = array();
-
-        if ( isset( $args['resolved'] ) && null !== $args['resolved'] && '' !== $args['resolved'] ) {
-            $conditions[] = 'resolved = %d';
-            $values[]     = (int) (bool) $args['resolved'];
-        }
-
-        $where = empty( $conditions ) ? '' : ' WHERE ' . implode( ' AND ', $conditions );
-
-        return array( $where, $values );
-    }
 }

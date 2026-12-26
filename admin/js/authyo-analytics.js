@@ -1,331 +1,145 @@
 /**
- * Authyo ChatLead - Analytics Dashboard JS
+ * Analytics page: figures, charts and the questions without an answer.
  *
- * Fetches analytics data from the REST API and renders Chart.js visualisations.
- *
- * @since   1.2.0
  * @package Authyo_ChatLead
  */
-
 /* global Chart, authyoAnalyticsParams */
-( function () {
+(function ($) {
     'use strict';
 
-    // ----------------------------------------------------------------------
-    // State
-    // ----------------------------------------------------------------------
-    var currentRange    = 30;
-    var conversationsChart = null;
-    var sourcesChart       = null;
-    var tokensChart        = null;
+    var params = window.authyoAnalyticsParams || {};
+    var i18n = params.i18n || {};
+    var charts = {};
+    var request = null;
 
-    // WP admin theme colours
-    var COLORS = {
-        primary : '#2271b1',
-        success : '#00a32a',
-        warning : '#dba617',
-        error   : '#d63638',
-        purple  : '#8c00db',
-        teal    : '#00a0b0',
-        bg      : 'rgba(34, 113, 177, 0.12)',
-    };
+    function ajax(path, method, data) {
+        return $.ajax({
+            url: params.restUrl + path,
+            // DELETE is sent as POST, because some servers block it
+            method: method === 'GET' ? 'GET' : 'POST',
+            data: data,
+            dataType: 'json',
+            headers: { 'X-WP-Nonce': params.nonce, 'X-HTTP-Method-Override': method }
+        });
+    }
 
-    // ----------------------------------------------------------------------
-    // Boot
-    // ----------------------------------------------------------------------
-    document.addEventListener( 'DOMContentLoaded', function () {
-        if ( typeof authyoAnalyticsParams === 'undefined' ) {
+    function showError(show) {
+        $('#authyo-analytics-error').prop('hidden', !show).find('p').text(i18n.error);
+    }
+
+    /**
+     * Draw a chart, or say that there is nothing to draw yet.
+     */
+    function draw(id, type, label, names, numbers) {
+        var canvas = document.getElementById(id);
+        if (!canvas) return;
+        var empty = !numbers.some(function (number) { return number > 0; });
+        $(canvas).prop('hidden', empty).siblings('.authyo-no-data').text(i18n.no_data).prop('hidden', !empty);
+        if (empty) return;
+
+        if (charts[id]) {
+            charts[id].data.labels = names;
+            charts[id].data.datasets[0].data = numbers;
+            charts[id].update();
             return;
         }
-
-        bindRangeButtons();
-        fetchAndRender( currentRange );
-    } );
-
-    // ----------------------------------------------------------------------
-    // Event binding
-    // ----------------------------------------------------------------------
-    function bindRangeButtons() {
-        var buttons = document.querySelectorAll( '.authyo-range-btn' );
-        buttons.forEach( function ( btn ) {
-            btn.addEventListener( 'click', function () {
-                buttons.forEach( function ( b ) { b.classList.remove( 'active' ); } );
-                btn.classList.add( 'active' );
-                currentRange = parseInt( btn.getAttribute( 'data-range' ), 10 ) || 30;
-                fetchAndRender( currentRange );
-            } );
-        } );
-    }
-
-    // ----------------------------------------------------------------------
-    // Data fetching
-    // ----------------------------------------------------------------------
-    function fetchAndRender( range ) {
-        setCardsLoading( true );
-
-        var url = authyoAnalyticsParams.restUrl + '?range=' + range;
-
-        fetch( url, {
-            headers: {
-                'X-WP-Nonce'  : authyoAnalyticsParams.nonce,
-                'Content-Type': 'application/json',
-            },
-        } )
-        .then( function ( response ) {
-            if ( ! response.ok ) {
-                throw new Error( 'HTTP ' + response.status );
-            }
-            return response.json();
-        } )
-        .then( function ( data ) {
-            if ( ! data || ! data.success ) {
-                throw new Error( 'Invalid response' );
-            }
-            renderOverview( data.overview );
-            renderConversationsChart( data.conversations_chart );
-            renderSourcesChart( data.sources_chart );
-            renderGapsTable( data.top_gaps );
-            renderTokensChart( data.tokens_chart );
-            setCardsLoading( false );
-        } )
-        .catch( function ( err ) {
-            console.warn( 'Authyo Analytics error:', err );
-            setCardsLoading( false );
-        } );
-    }
-
-    // ----------------------------------------------------------------------
-    // Overview cards
-    // ----------------------------------------------------------------------
-    function renderOverview( overview ) {
-        if ( ! overview ) { return; }
-
-        setText( 'stat-total-conversations', formatNumber( overview.total_conversations ) );
-        setText( 'stat-avg-messages',        overview.avg_messages );
-        setText( 'stat-fallback-rate',       overview.fallback_rate + '%' );
-        setText( 'stat-lead-conversion',     overview.lead_conversion + '%' );
-        setText( 'stat-satisfaction',        overview.satisfaction_rate + '%' );
-
-        // Remove loading state from cards
-        var cards = document.querySelectorAll( '.authyo-analytics-card-loading' );
-        cards.forEach( function ( c ) { c.classList.remove( 'authyo-analytics-card-loading' ); } );
-    }
-
-    function setCardsLoading( loading ) {
-        var cards = document.querySelectorAll( '.authyo-analytics-card' );
-        cards.forEach( function ( c ) {
-            if ( loading ) {
-                c.classList.add( 'authyo-analytics-card-loading' );
-            }
-        } );
-    }
-
-    // ----------------------------------------------------------------------
-    // Conversations Over Time — Line chart
-    // ----------------------------------------------------------------------
-    function renderConversationsChart( rows ) {
-        var canvas = document.getElementById( 'authyo-chart-conversations' );
-        if ( ! canvas ) { return; }
-
-        var labels = ( rows || [] ).map( function ( r ) { return r.date; } );
-        var values = ( rows || [] ).map( function ( r ) { return parseInt( r.count, 10 ) || 0; } );
-
-        if ( conversationsChart ) {
-            conversationsChart.data.labels   = labels;
-            conversationsChart.data.datasets[ 0 ].data = values;
-            conversationsChart.update();
-            return;
-        }
-
-        conversationsChart = new Chart( canvas, {
-            type: 'line',
+        var bar = type === 'bar';
+        charts[id] = new Chart(canvas, {
+            type: type,
             data: {
-                labels  : labels,
-                datasets: [ {
-                    label          : 'Conversations',
-                    data           : values,
-                    borderColor    : COLORS.primary,
-                    backgroundColor: COLORS.bg,
-                    fill           : true,
-                    tension        : 0.3,
-                    pointRadius    : 3,
-                    pointHoverRadius: 5,
-                } ],
+                labels: names,
+                datasets: [{
+                    label: label,
+                    data: numbers,
+                    borderColor: '#2271b1',
+                    backgroundColor: bar ? '#2271b1' : 'rgba(34, 113, 177, 0.12)',
+                    fill: true,
+                    tension: 0.3,
+                    pointRadius: 2,
+                    maxBarThickness: 28
+                }]
             },
             options: {
-                responsive: true,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: { mode: 'index', intersect: false },
-                },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        ticks      : { precision: 0 },
-                    },
-                },
-            },
-        } );
+                indexAxis: bar ? 'y' : 'x',
+                animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+                plugins: { legend: { display: false } },
+                scales: bar
+                    ? { x: { beginAtZero: true, ticks: { precision: 0 } } }
+                    : { y: { beginAtZero: true, ticks: { precision: 0 } } }
+            }
+        });
     }
 
-    // ----------------------------------------------------------------------
-    // Response Sources — Donut chart
-    // ----------------------------------------------------------------------
-    function renderSourcesChart( sources ) {
-        var canvas = document.getElementById( 'authyo-chart-sources' );
-        if ( ! canvas ) { return; }
+    function drawDays(id, label, rows) {
+        draw(id, 'line', label,
+            rows.map(function (row) { return row.day; }),
+            rows.map(function (row) { return row.number; }));
+    }
 
-        var i18n = authyoAnalyticsParams.i18n || {};
-        var labels = [ i18n.parameters || 'Parameters', i18n.cache || 'Cache', i18n.ai_api || 'AI API' ];
-        var values = [
-            parseInt( ( sources || {} ).parameters, 10 ) || 0,
-            parseInt( ( sources || {} ).cache,       10 ) || 0,
-            parseInt( ( sources || {} ).ai,          10 ) || 0,
-        ];
-
-        if ( sourcesChart ) {
-            sourcesChart.data.datasets[ 0 ].data = values;
-            sourcesChart.update();
+    function showGaps(gaps, total, focus) {
+        var $box = $('#authyo-top-gaps-table').empty();
+        if (!gaps.length) {
+            $box.append($('<p>').text(i18n.no_gaps));
             return;
         }
-
-        sourcesChart = new Chart( canvas, {
-            type: 'doughnut',
-            data: {
-                labels  : labels,
-                datasets: [ {
-                    data           : values,
-                    backgroundColor: [ COLORS.success, COLORS.teal, COLORS.primary ],
-                    borderWidth    : 2,
-                } ],
-            },
-            options: {
-                responsive : true,
-                cutout     : '65%',
-                plugins    : {
-                    legend  : { position: 'bottom' },
-                    tooltip : {
-                        callbacks: {
-                            label: function ( ctx ) {
-                                var total = ctx.dataset.data.reduce( function ( a, b ) { return a + b; }, 0 );
-                                var pct   = total > 0 ? ( ( ctx.parsed / total ) * 100 ).toFixed( 1 ) : 0;
-                                return ' ' + ctx.label + ': ' + formatNumber( ctx.parsed ) + ' (' + pct + '%)';
-                            },
-                        },
-                    },
-                },
-            },
-        } );
-    }
-
-    // ----------------------------------------------------------------------
-    // Token Usage Trend — Area chart
-    // ----------------------------------------------------------------------
-    function renderTokensChart( rows ) {
-        var section = document.getElementById( 'authyo-tokens-section' );
-        var canvas  = document.getElementById( 'authyo-chart-tokens' );
-        if ( ! canvas ) { return; }
-
-        // Hide section if no token data at all
-        if ( ! rows || rows.length === 0 ) {
-            if ( section ) { section.style.display = 'none'; }
-            return;
+        var $body = $('<tbody>');
+        gaps.forEach(function (gap, index) {
+            var $delete = $('<button type="button" class="button button-small button-link-delete">').text(i18n.delete)
+                .attr('aria-label', i18n.delete + ': ' + gap.question)
+                .on('click', function () {
+                    $box.find('button').prop('disabled', true);
+                    ajax('fallback-gaps/' + gap.id, 'DELETE').done(function (data) {
+                        showGaps(data.top_gaps, data.gaps_total, index);
+                    }).fail(function () {
+                        $box.find('button').prop('disabled', false);
+                        showError(true);
+                    });
+                });
+            $body.append($('<tr>').append(
+                $('<td>').text(gap.question),
+                $('<td>').text(gap.count),
+                $('<td>').text(gap.last_seen),
+                $('<td>').append($delete)
+            ));
+        });
+        var $head = $('<tr>');
+        [i18n.question, i18n.count, i18n.last_seen, ''].forEach(function (name) {
+            $head.append($(name ? '<th scope="col">' : '<td>').text(name));
+        });
+        $box.append($('<table class="widefat striped authyo-gaps">').append($('<thead>').append($head), $body));
+        if (total > gaps.length) {
+            $box.append($('<p class="description">').text(i18n.more_gaps.replace('%1$s', gaps.length).replace('%2$s', total.toLocaleString())));
         }
-        if ( section ) { section.style.display = ''; }
-
-        var labels = rows.map( function ( r ) { return r.date; } );
-        var values = rows.map( function ( r ) { return parseInt( r.tokens, 10 ) || 0; } );
-
-        if ( tokensChart ) {
-            tokensChart.data.labels   = labels;
-            tokensChart.data.datasets[ 0 ].data = values;
-            tokensChart.update();
-            return;
-        }
-
-        tokensChart = new Chart( canvas, {
-            type: 'line',
-            data: {
-                labels  : labels,
-                datasets: [ {
-                    label          : 'Tokens',
-                    data           : values,
-                    borderColor    : COLORS.warning,
-                    backgroundColor: 'rgba(219, 166, 23, 0.15)',
-                    fill           : true,
-                    tension        : 0.3,
-                    pointRadius    : 3,
-                } ],
-            },
-            options: {
-                responsive: true,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: { mode: 'index', intersect: false },
-                },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        ticks      : {
-                            callback: function ( v ) {
-                                return v >= 1000 ? ( v / 1000 ).toFixed( 1 ) + 'k' : v;
-                            },
-                        },
-                    },
-                },
-            },
-        } );
+        // Stay at the same place after deleting
+        if (focus !== undefined) $box.find('button').eq(Math.min(focus, gaps.length - 1)).trigger('focus');
     }
 
-    // ----------------------------------------------------------------------
-    // Top Unanswered Questions — table
-    // ----------------------------------------------------------------------
-    function renderGapsTable( gaps ) {
-        var container = document.getElementById( 'authyo-top-gaps-table' );
-        if ( ! container ) { return; }
-
-        var i18n = authyoAnalyticsParams.i18n || {};
-
-        if ( ! gaps || gaps.length === 0 ) {
-            container.innerHTML = '<p class="description">' + escapeHtml( i18n.no_data || 'No unanswered questions recorded yet.' ) + '</p>';
-            return;
-        }
-
-        var rows = gaps.map( function ( g ) {
-            return '<tr>'
-                + '<td>' + escapeHtml( g.question || '' ) + '</td>'
-                + '<td style="text-align:center;">' + escapeHtml( String( g.count || 0 ) ) + '</td>'
-                + '<td>' + escapeHtml( g.last_seen || '' ) + '</td>'
-                + '</tr>';
-        } ).join( '' );
-
-        container.innerHTML = '<table class="wp-list-table widefat fixed striped authyo-analytics-gaps-table">'
-            + '<thead><tr>'
-            + '<th>' + escapeHtml( i18n.question  || 'Question' )   + '</th>'
-            + '<th style="width:120px;text-align:center;">' + escapeHtml( i18n.count || 'Times Asked' ) + '</th>'
-            + '<th style="width:160px;">' + escapeHtml( i18n.last_seen || 'Last Seen' ) + '</th>'
-            + '</tr></thead>'
-            + '<tbody>' + rows + '</tbody>'
-            + '</table>';
+    function load(range) {
+        if (request) request.abort();
+        showError(false);
+        request = ajax('analytics', 'GET', { range: range }).done(function (data) {
+            $('#authyo-analytics-overview [data-figure]').each(function () {
+                var value = data.overview[$(this).data('figure')];
+                $(this).text(value === null ? '-' : value.toLocaleString() + $(this).data('unit'));
+            });
+            var sources = data.sources_chart;
+            drawDays('authyo-chart-conversations', i18n.chats, data.conversations_chart);
+            drawDays('authyo-chart-tokens', i18n.tokens, data.tokens_chart);
+            draw('authyo-chart-sources', 'bar', i18n.count, [i18n.ai, i18n.cache, i18n.parameter], [sources.ai, sources.cache, sources.parameter]);
+            showGaps(data.top_gaps, data.gaps_total);
+        }).fail(function (xhr, status) {
+            if (status === 'abort') return;
+            $('#authyo-analytics-overview [data-figure]').text('-');
+            showError(true);
+        });
     }
 
-    // ----------------------------------------------------------------------
-    // Utilities
-    // ----------------------------------------------------------------------
-    function setText( id, value ) {
-        var el = document.getElementById( id );
-        if ( el ) { el.textContent = value; }
-    }
-
-    function formatNumber( n ) {
-        var num = parseInt( n, 10 ) || 0;
-        return num.toLocaleString();
-    }
-
-    function escapeHtml( str ) {
-        var d = document.createElement( 'div' );
-        d.appendChild( document.createTextNode( str ) );
-        return d.innerHTML;
-    }
-
-}() );
+    $(function () {
+        $('.authyo-range-btn').on('click', function () {
+            $('.authyo-range-btn').attr('aria-pressed', 'false');
+            $(this).attr('aria-pressed', 'true');
+            load($(this).data('range'));
+        });
+        load(30);
+    });
+})(jQuery);

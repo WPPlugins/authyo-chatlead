@@ -1,185 +1,466 @@
+/**
+ * The chat window. One script for all chat modes:
+ *   unified   - AI chat that can also collect contact details
+ *   ai_only   - AI chat only
+ *   lead_only - contact form as a conversation, no AI
+ */
 (function ($) {
     'use strict';
 
-    // Version banner removed for production.
+    var params = window.authyoUnifiedParams || {};
+    var FALLBACK_MARK = '[FALLBACK]';
+    var MAX_MESSAGE = 2000;
+    var RESEND_WAIT = 60000;
 
-    function escAttr(s) {
-        return $('<div>').text(String(s || '')).html().replace(/"/g, '&quot;');
+    // Texts added later: a page from a cache can still have the list of an older version
+    var NEW_TEXTS = {
+        first_code_works: 'If you already got a code, you can still enter it.',
+        back_to_chat: 'Back to chat',
+        form_kept: 'Your answers are kept. Press "Contact Us" to go on with them.',
+        confirm_new: 'Start a new chat? This chat will be deleted.',
+        confirm_yes: 'Start new chat',
+        cancel: 'Cancel',
+        error_contact: 'You can also leave your contact details, and our team will answer you.',
+        cut_off: 'The answer is not complete. Please ask again.',
+        you_said: 'You:',
+        bot_said: 'Assistant:',
+        writing: 'The assistant is writing',
+        see_lead: '(contact form answer, see the lead)'
+    };
+
+    // Text from the settings and translations, with {placeholders} filled in.
+    function t(key, values) {
+        var text = (params.i18n && params.i18n[key]) || NEW_TEXTS[key] || '';
+        $.each(values || {}, function (name, value) {
+            text = text.split('{' + name + '}').join(value);
+        });
+        return text;
     }
 
-    var Unified = {
+    function button(className, text) {
+        return $('<button type="button"></button>').addClass(className).text(text || '');
+    }
 
-        // ===== State =====
-        state: {
-            mode: 'ai',          // 'ai' | 'lead_capture' | 'completed'
-            chatOpen: false,
-            history: [],         // [{role, content}, ...]
-            isSending: false,
+    function icon(path) {
+        return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
+    }
+
+    var ICONS = {
+        soundOn: icon('<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>'),
+        soundOff: icon('<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6"/><path d="m21 9-5 6"/>'),
+        restart: icon('<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>'),
+        close: icon('<path d="M6 6l12 12"/><path d="M18 6 6 18"/>'),
+        send: '<svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>'
+    };
+
+    // Which contact detail a field holds. The server decides; the label is only a fallback.
+    function roleOf(field) {
+        if (typeof field.role === 'string') return field.role;
+        var label = (field.label || '').toLowerCase();
+        var type = field.type || 'text';
+        if (type === 'email') return 'email';
+        if (label.includes('name')) return 'name';
+        if (type === 'tel' || label.includes('phone') || label.includes('mobile')) return 'phone';
+        if (label.includes('message') || type === 'textarea') return 'message';
+        return '';
+    }
+
+    // Dial codes where a 0 at the start is part of the number, also from abroad
+    var KEEP_ZERO = ['39', '225', '226', '227', '229', '241', '242', '378'];
+
+    // Dial codes where people write something else than 0 before a number at home
+    var HOME_PREFIX = { '36': '06', '7': '8', '370': '8' };
+
+    // Digits of a typed phone number, or '' if it cannot be right for the dial code.
+    // Without a dial code the number must include one, and keeps its "+".
+    function cleanPhone(value, dialCode) {
+        // "0044" is another way to write "+44"
+        var phone = value.replace(/[\s\-().\/]/g, '').replace(/^00(?=[1-9])/, '+');
+        var dial = String(dialCode || '').replace(/\D/g, '');
+        if (!dial) return /^\+?[1-9]\d{7,14}$/.test(phone) ? '+' + phone.replace('+', '') : '';
+        if (phone.charAt(0) === '+') {
+            if (phone.indexOf('+' + dial) !== 0) return '';
+            phone = phone.slice(dial.length + 1);
+        }
+        if (!/^\d+$/.test(phone)) return '';
+
+        // How many digits a number of this country has, where that is known
+        var known = (params.phoneLengths || {})[dial.length === 4 && dial.charAt(0) === '1' ? '1x' : dial];
+        var range = known || [4, 15 - dial.length];
+        function fits(number) {
+            return number.length >= range[0] && number.length <= range[1];
+        }
+        function without(prefix) {
+            if (!prefix || phone.indexOf(prefix) !== 0) return '';
+            var rest = noZero(phone.slice(prefix.length));
+            return fits(rest) ? rest : '';
+        }
+        // "07911 123456" is dialled as +44 7911 123456
+        function noZero(number) {
+            return KEEP_ZERO.indexOf(dial) === -1 ? number.replace(/^0/, '') : number;
+        }
+
+        var home = without(HOME_PREFIX[dial]);
+        if (home) return home;
+        if (fits(noZero(phone))) return noZero(phone);
+        // Too long: maybe the country code was typed again, without "+"
+        return known ? without(dial) || (dial.length === 4 && without(dial.slice(1))) || '' : '';
+    }
+
+    var SHA_K = [], SHA_START = [];
+    (function () {
+        // The constants of SHA-256: parts of the roots of the first 64 prime numbers
+        for (var n = 2; SHA_K.length < 64; n++) {
+            var prime = true;
+            for (var d = 2; d * d <= n; d++) if (n % d === 0) prime = false;
+            if (!prime) continue;
+            if (SHA_START.length < 8) SHA_START.push((Math.pow(n, 1 / 2) % 1) * 4294967296 | 0);
+            SHA_K.push((Math.pow(n, 1 / 3) % 1) * 4294967296 | 0);
+        }
+    })();
+
+    // The first 32 bits of the SHA-256 hash of a plain text. Browsers offer SHA-256 only on
+    // https pages, and one call at a time would be slow.
+    function hashStart(text) {
+        var length = text.length;
+        var words = [];
+        var i;
+        for (i = 0; i < length; i++) words[i >> 2] |= text.charCodeAt(i) << (24 - i % 4 * 8);
+        words[length >> 2] |= 0x80 << (24 - length % 4 * 8);
+        var last = ((length + 8 >> 6) + 1) * 16;
+        words[last - 1] = length * 8;
+        var h = SHA_START.slice();
+        var w = [];
+        for (var at = 0; at < last; at += 16) {
+            var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+            for (i = 0; i < 64; i++) {
+                if (i < 16) {
+                    w[i] = words[at + i] | 0;
+                } else {
+                    var x = w[i - 15], y = w[i - 2];
+                    w[i] = (w[i - 16] + w[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3) +
+                        ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10)) | 0;
+                }
+                var t1 = (k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + SHA_K[i] + w[i]) | 0;
+                var t2 = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c)) | 0;
+                k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+            }
+            h[0] = h[0] + a | 0; h[1] = h[1] + b | 0; h[2] = h[2] + c | 0; h[3] = h[3] + d | 0;
+            h[4] = h[4] + e | 0; h[5] = h[5] + f | 0; h[6] = h[6] + g | 0; h[7] = h[7] + k | 0;
+        }
+        return h[0] >>> 0;
+    }
+
+    // Whether an element is in use with the keyboard. After a tap it can have the focus too.
+    function keyboardFocus(element) {
+        try {
+            return element.matches(':focus-visible');
+        } catch (e) {
+            return document.activeElement === element; // Older browsers
+        }
+    }
+
+    // "john@example.com" becomes "j***@example.com", "+919876543210" becomes "***3210".
+    function maskContact(value) {
+        var at = value.indexOf('@');
+        return at > 0 ? value.charAt(0) + '***' + value.slice(at) : '***' + value.slice(-4);
+    }
+
+    // Text to show while a reply streams in: never the fallback mark, or the start of one.
+    function visibleText(text) {
+        var at = text.indexOf(FALLBACK_MARK);
+        if (at !== -1) return text.slice(0, at);
+        for (var n = Math.min(FALLBACK_MARK.length - 1, text.length); n > 0; n--) {
+            if (text.slice(-n) === FALLBACK_MARK.slice(0, n)) return text.slice(0, -n);
+        }
+        return text;
+    }
+
+    function emptyState() {
+        return {
+            mode: 'ai',             // 'ai' or 'lead_capture'
+            history: [],            // [{role, content, time, form}], form: part of the contact form (1, or 2 when it was sent)
             leadData: {},
-            leadConfig: [],
             leadFieldIndex: 0,
-            currentField: null,
-            countries: [],
+            paused: null,           // The visitor went from the form back to the chat: {otp, checking}
+            returnAfter: null,      // After this question, go on with returnTo instead of the next question
+            returnTo: 'review',     // 'review' or 'submit'
+            otp: null,              // Waiting for a code: {type, resendAt}
+            sent: null,             // The last code that was sent: {type, contact, way}
+            checking: '',           // 'email' or 'phone': a code is needed, but none was sent yet
+            authWay: 'sms',
             emailVerified: false,
             phoneVerified: false,
-            selectedAuthWay: 'sms',
+            leadContext: '',        // What the visitor asked before the form
+            leadSent: false,
             fallbackCount: 0,
-            leadContext: '',      // What the visitor asked before fallback
-            successMessage: ''
-        },
+            answers: 0,
+            rated: false
+        };
+    }
+
+    var Chat = {
+        state: emptyState(),
+        fields: [],                 // Questions of the contact form
+        successMessage: '',
+        externalForm: false,        // The questions come from Contact Form 7 or WPForms
+        countries: [],
+        chatOpen: false,
+        isSending: false,           // Waiting for an AI answer
+        isSubmitting: false,        // Sending the contact details
+        generation: 0,              // Goes up when running requests must be ignored
+        unread: 0,
+        quiet: true,                // The visitor has not used the chat yet: leave their cursor alone
 
         patterns: {
-            email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
-            phone: /^\d+$/,
-            name: /^.{2,}$/       // Accept any 2+ character name (international friendly)
+            // Mail systems and WordPress accept plain letters only
+            email: /^[\x21-\x3F\x41-\x7E]+@[A-Za-z0-9.\-]+\.[A-Za-z0-9\-]{2,}$/,
+            otp: /^\d{4,6}$/
         },
 
-        // ===== Init =====
         init: function () {
-            if (!$('#authyo-ai-chat-widget').length) return;
+            this.$widget = $('#authyo-ai-chat-widget');
+            if (!this.$widget.length) {
+                if (!params.restUrl) return;
+                // The page was built twice, for example by an SEO plugin, and lost the element
+                this.$widget = $('<div id="authyo-ai-chat-widget"></div>').addClass(params.containerClass || 'authyo-chat').appendTo('body');
+            }
+
+            this.still = !params.animate ||
+                !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+            this.$widget.toggleClass('authyo-robot-still', this.still);
 
             this.loadSessionState();
             this.loadSoundPreference();
             this.render();
             this.bindEvents();
-            this.fetchFormConfig();
             this.initProactiveTriggers();
-            this.bindScrollWalk();
+            this.initGreeting();
+            this.bindScroll();
         },
 
-        // ===== Chat Persistence (localStorage - survives refresh, tab close, connection loss) =====
+        // ===== Saved chat (survives a reload, a closed tab and a lost connection) =====
         storageKey: 'authyo_unified_chat_' + (window.location.hostname || 'local'),
 
-        loadSessionState: function () {
+        readStorage: function () {
             try {
-                var saved = localStorage.getItem(this.storageKey);
-                if (saved) {
-                    var parsed = JSON.parse(saved);
-
-                    // Check if saved data is stale (older than 24 hours)
-                    if (parsed.savedAt && (Date.now() - parsed.savedAt) > 86400000) {
-                        localStorage.removeItem(this.storageKey);
-                        return;
-                    }
-
-                    if (Array.isArray(parsed.history)) this.state.history = parsed.history;
-                    if (parsed.leadData && typeof parsed.leadData === 'object') this.state.leadData = parsed.leadData;
-                    if (typeof parsed.leadFieldIndex === 'number') this.state.leadFieldIndex = parsed.leadFieldIndex;
-                    if (parsed.sessionId) this._sessionId = parsed.sessionId;
-                    // Only restore lead_capture mode if we have meaningful data
-                    if (parsed.mode === 'lead_capture' && parsed.leadData && Object.keys(parsed.leadData).length > 0) {
-                        this.state.mode = parsed.mode;
-                    } else if (parsed.mode === 'ai') {
-                        this.state.mode = 'ai';
-                    }
+                var saved = JSON.parse(localStorage.getItem(this.storageKey));
+                if (!saved || !Array.isArray(saved.history)) return null;
+                if (!saved.savedAt || Date.now() - saved.savedAt > 86400000) { // One day
+                    localStorage.removeItem(this.storageKey);
+                    return null;
                 }
-            } catch (e) { /* localStorage unavailable or corrupted */ }
+                return saved;
+            } catch (e) {
+                return null; // Storage not available or damaged
+            }
+        },
+
+        loadSessionState: function () {
+            var saved = this.readStorage();
+            if (!saved) return;
+            var state = emptyState();
+            $.each(state, function (key, empty) {
+                if (empty === null || typeof saved[key] === typeof empty) state[key] = saved[key] === undefined ? empty : saved[key];
+            });
+            state.leadData = state.leadData || {};
+            this.state = state;
+            this.savedAt = saved.savedAt;
+            if (saved.sessionId) this.sessionId = saved.sessionId;
         },
 
         saveSessionState: function () {
+            if (this.starting) return; // Showing the saved chat changes nothing
+            this.savedAt = Date.now();
             try {
-                localStorage.setItem(this.storageKey, JSON.stringify({
-                    history: this.state.history.slice(-30),
-                    leadData: this.state.leadData,
-                    leadFieldIndex: this.state.leadFieldIndex,
-                    mode: this.state.mode,
+                localStorage.setItem(this.storageKey, JSON.stringify($.extend({}, this.state, {
+                    history: this.state.history.slice(-100),
                     sessionId: this.getSessionId(),
-                    savedAt: Date.now()
-                }));
-            } catch (e) { /* localStorage unavailable */ }
+                    savedAt: this.savedAt
+                })));
+            } catch (e) { /* storage not available */ }
 
-            // Also save conversation to server for admin viewing
-            this.saveToServer();
+            // The owner's chat record: at most every 5 seconds
+            this.unsaved = true;
+            clearTimeout(this.saveTimer);
+            this.saveTimer = setTimeout(this.saveToServer.bind(this), 5000);
         },
 
+        // Only chats in which the visitor wrote something, and only when something changed.
         saveToServer: function () {
-            if (this.state.history.length < 2) return; // Don't save empty chats
-            // Debounce: only save every 5 seconds max
-            if (this._saveTimer) clearTimeout(this._saveTimer);
-            var self = this;
-            this._saveTimer = setTimeout(function () {
-                self._doSaveToServer();
-            }, 5000);
-        },
-
-        // Immediately flush any pending save (used on chat close / page unload)
-        flushSaveToServer: function () {
-            if (this._saveTimer) {
-                clearTimeout(this._saveTimer);
-                this._saveTimer = null;
-            }
-            this._doSaveToServer();
-        },
-
-        // Actual save request
-        _doSaveToServer: function () {
-            if (this.state.history.length < 2) return;
-            var data = JSON.stringify({
+            clearTimeout(this.saveTimer);
+            var written = this.state.history.some(function (msg) { return msg.role === 'user'; });
+            if (!this.unsaved || !written || !navigator.sendBeacon) return;
+            this.unsaved = false;
+            var url = params.restUrl + 'log';
+            var body = JSON.stringify({
+                authyo_pass: this.getPass(),
                 session_id: this.getSessionId(),
-                messages: this.state.history.slice(-30),
-                has_fallback: this.state.fallbackCount > 0 ? 1 : 0
+                messages: this.state.history.slice(-100).map(function (msg) {
+                    // Contact details are saved with the lead only, not in the chat record
+                    var hidden = msg.form && msg.role === 'user' ? t(msg.form === 1 ? 'not_sent' : 'see_lead') : '';
+                    return { role: msg.role, content: hidden || msg.content };
+                }),
+                has_fallback: this.state.fallbackCount > 0 ? 1 : 0,
+                has_lead: this.state.leadSent ? 1 : 0
             });
-            // Use sendBeacon for page unload reliability, fallback to AJAX
-            if (navigator.sendBeacon) {
-                navigator.sendBeacon(
-                    authyoUnifiedParams.restUrl + 'log',
-                    new Blob([data], { type: 'application/json' })
-                );
+            // Browsers refuse a beacon of more than 64 KB, which a long chat can reach
+            if (!navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }))) {
+                $.ajax({ url: url, method: 'POST', contentType: 'application/json', data: body });
             }
         },
 
-        // ===== Fetch Form Config =====
-        fetchFormConfig: function () {
-            var self = this;
-            var formSource = authyoUnifiedParams.formSource || 'builtin';
-
-            if (formSource !== 'builtin') {
-                // Load external form config (CF7 / WPForms)
-                $.ajax({
-                    url: authyoUnifiedParams.restUrl + 'form-config-external',
-                    method: 'GET',
-                    success: function (res) {
-                        if (res.success && res.fields && res.fields.length > 0) {
-                            self.state.leadConfig = res.fields;
-                            self.state.successMessage = '';
-                        } else {
-                            // Fallback to built-in form config
-                            self.fetchBuiltinFormConfig();
-                        }
-                    },
-                    error: function () {
-                        self.fetchBuiltinFormConfig();
-                    }
-                });
-            } else {
-                this.fetchBuiltinFormConfig();
-            }
+        // The chat went on in another tab: show that one, so the tabs do not overwrite each other.
+        syncFromOtherTab: function () {
+            if (this.isSending || this.isSubmitting) return;
+            var saved = this.readStorage();
+            if (!saved || saved.savedAt <= (this.savedAt || 0)) return;
+            var draft = $('#authyo-unified-input').val();
+            var $answer = $('#authyo-unified-lead-input');
+            this.leadDraft = $answer.val() ? { label: $answer.attr('aria-label'), text: $answer.val() } : null;
+            this.generation++;
+            this.loadSessionState();
+            $('#authyo-unified-messages').empty();
+            this.restore();
+            if (draft) $('#authyo-unified-input').val(draft).trigger('input');
         },
 
-        fetchBuiltinFormConfig: function () {
+        newSessionId: function () {
+            this.sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
+            try { sessionStorage.setItem('authyo_session_id', this.sessionId); } catch (e) { /* storage not available */ }
+        },
+
+        getSessionId: function () {
+            if (!this.sessionId) {
+                try { this.sessionId = sessionStorage.getItem('authyo_session_id'); } catch (e) { /* storage not available */ }
+                if (!this.sessionId) this.newSessionId();
+            }
+            return this.sessionId;
+        },
+
+        // ===== Requests =====
+        // Calls done(result, status) once, unless the visitor started a new chat meanwhile.
+        // A failed request gives {success: false, code, message, data, timeout}.
+        post: function (url, data, done, json, again) {
             var self = this;
+            var generation = this.generation;
+            data = $.extend({}, data, { authyo_pass: this.getPass() });
             $.ajax({
-                url: authyoUnifiedParams.leadRestUrl + 'form-config',
-                method: 'GET',
-                success: function (res) {
-                    self.state.leadConfig = res.fields || [];
-                    self.state.successMessage = res.success_message || '';
-                },
-                error: function () {
-                    self.state.leadConfig = [];
+                url: url,
+                method: 'POST',
+                timeout: 45000,
+                contentType: json ? 'application/json' : 'application/x-www-form-urlencoded; charset=UTF-8',
+                data: json ? JSON.stringify(data) : data
+            }).done(function (res) {
+                if (self.generation === generation) done(res || {}, 200);
+            }).fail(function (xhr) {
+                if (self.generation !== generation) return;
+                var res = xhr.responseJSON || {};
+                if (res.code === 'check_needed' && !again) {
+                    self.passUntil = 0;
+                    self.makePass(function () {
+                        if (self.generation === generation) self.post(url, data, done, json, true);
+                    });
+                    return;
                 }
+                done({
+                    success: false,
+                    code: res.code,
+                    data: res.data,
+                    message: res.message || (xhr.status === 0 ? t('network_error') : ''),
+                    timeout: xhr.statusText === 'timeout'
+                }, xhr.status);
             });
         },
 
-        // ===== Robot SVG =====
+        // ===== Visitor check =====
+        // The browser solves a small calculation and gets a pass. With it the server counts
+        // this visitor alone, and not everybody in the same office or mobile network.
+        // Nothing waits for it: without a pass the chat works too.
+        getPass: function () {
+            if (!this.passUntil) {
+                try {
+                    var saved = JSON.parse(localStorage.getItem('authyo_visitor_pass')) || {};
+                    this.pass = String(saved.pass || '');
+                    this.passUntil = +saved.until || 0;
+                } catch (e) { /* storage not available */ }
+            }
+            if (this.pass && this.passUntil > Date.now()) return this.pass;
+            this.makePass();
+            return '';
+        },
+
+        makePass: function (done) {
+            var self = this;
+            this.passWaiting = this.passWaiting || [];
+            if (done) this.passWaiting.push(done);
+            if (this.passRunning) return;
+            this.passRunning = true;
+
+            function end() {
+                self.passRunning = false;
+                self.passWaiting.splice(0).forEach(function (next) { next(); });
+            }
+
+            $.ajax({ url: params.leadRestUrl + 'visitor-check', method: 'POST', timeout: 15000 }).done(function (res) {
+                if (!res || !res.check || !(res.bits <= 24)) { end(); return; }
+                var limit = Math.pow(2, 32 - res.bits);
+                var answer = 0;
+                (function work() {
+                    var stop = Date.now() + 12; // Short pieces, so the page stays smooth
+                    do {
+                        if (hashStart(res.check + ':' + answer) < limit) {
+                            self.pass = res.check + '.' + answer;
+                            self.passUntil = Date.now() + res.seconds * 1000;
+                            try {
+                                localStorage.setItem('authyo_visitor_pass', JSON.stringify({ pass: self.pass, until: self.passUntil }));
+                            } catch (e) { /* storage not available */ }
+                            end();
+                            return;
+                        }
+                        answer++;
+                    } while (answer % 50 || Date.now() < stop);
+                    setTimeout(work, 0);
+                })();
+            }).fail(end);
+        },
+
+        // Questions of the contact form, loaded once when needed.
+        loadForm: function () {
+            var self = this;
+            if (this.formRequest) return this.formRequest;
+
+            function builtin() {
+                return $.ajax({ url: params.leadRestUrl + 'form-config' }).then(function (res) {
+                    return { fields: res.fields || [], success: res.success_message || '', external: false, codes: res.codes };
+                });
+            }
+
+            this.formRequest = !params.formSource || params.formSource === 'builtin' ? builtin() :
+                $.ajax({ url: params.restUrl + 'form-config-external' }).then(function (res) {
+                    return res.success && res.fields && res.fields.length ? { fields: res.fields, success: '', external: true, codes: res.codes } : builtin();
+                }, builtin);
+            this.formRequest.then(function (form) {
+                self.fields = form.fields;
+                self.successMessage = form.success;
+                self.externalForm = form.external;
+                // The page can come from a cache; this is how the settings are now
+                if (form.codes) $.extend(params, form.codes);
+            }, function () {
+                self.formRequest = null; // Try again next time
+            });
+            return this.formRequest;
+        },
+
+        // ===== Robot =====
         getRobotSVG: function () {
-            return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 140" width="110" height="130" class="authyo-robot-svg">' +
+            return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 140" width="110" height="130" class="authyo-robot-svg" aria-hidden="true">' +
                 '<defs>' +
                 '<radialGradient id="authyo-ub-grad" cx="50%" cy="40%" r="50%"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e8e4df"/></radialGradient>' +
                 '<radialGradient id="authyo-uh-grad" cx="45%" cy="35%" r="55%"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#e0dcd7"/></radialGradient>' +
                 '<linearGradient id="authyo-uv-grad" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#2a2a3a"/><stop offset="100%" stop-color="#1a1a2a"/></linearGradient>' +
-                '<linearGradient id="authyo-ua-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FF9A2E"/><stop offset="100%" stop-color="#FF7A00"/></linearGradient>' +
-                '<linearGradient id="authyo-uc-grad" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#FF8C00"/><stop offset="50%" stop-color="#E07800"/><stop offset="100%" stop-color="#CC6D00"/></linearGradient>' +
+                '<linearGradient id="authyo-ua-grad" x1="0%" y1="0%" x2="100%" y2="100%"><stop class="authyo-accent-stop" offset="0%" stop-color="#FF9A2E"/><stop class="authyo-accent-stop" offset="100%" stop-color="#FF7A00"/></linearGradient>' +
+                '<linearGradient id="authyo-uc-grad" x1="0%" y1="0%" x2="0%" y2="100%"><stop class="authyo-accent-stop" offset="0%" stop-color="#FF8C00"/><stop class="authyo-accent-stop" offset="50%" stop-color="#E07800"/><stop class="authyo-accent-stop" offset="100%" stop-color="#CC6D00"/></linearGradient>' +
                 '<radialGradient id="authyo-ue-glow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#B8F0FF"/><stop offset="60%" stop-color="#6DD8F7"/><stop offset="100%" stop-color="#44C8EE"/></radialGradient>' +
                 '<radialGradient id="authyo-us-grad" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="rgba(0,0,0,0.15)"/><stop offset="100%" stop-color="rgba(0,0,0,0)"/></radialGradient>' +
                 '</defs>' +
@@ -202,1398 +483,1388 @@
                 '</g></g></svg>';
         },
 
-        // ===== Render =====
-        render: function () {
-            var p = authyoUnifiedParams;
-            var color = p.themeColor || '#0073aa';
-
-            var html = '';
-
-            // Chat Window
-            html += '<div class="authyo-unified-window" id="authyo-unified-window">';
-            html += '  <div class="authyo-unified-header" style="background-color:' + escAttr(color) + ';">';
-            html += '    <div class="authyo-unified-header-left">';
-            html += '      <div class="authyo-unified-header-avatar">' + this.getRobotMiniSVG() + '</div>';
-            html += '      <div class="authyo-unified-header-info">';
-            html += '        <span class="authyo-unified-header-title">' + this.escHtml(p.widgetTitle) + '</span>';
-            html += '        <span class="authyo-unified-header-status" id="authyo-unified-status">' + this.escHtml(p.i18n.online) + '</span>';
-            html += '      </div>';
-            html += '    </div>';
-            html += '    <div class="authyo-unified-header-actions">';
-            html += '      <button class="authyo-unified-sound-btn" id="authyo-unified-sound-toggle" aria-label="Toggle sound" title="Toggle sound">&#128264;</button>';
-            html += '      <button class="authyo-unified-new-btn" id="authyo-unified-new" aria-label="' + escAttr(p.i18n.new_chat) + '" title="' + escAttr(p.i18n.new_chat) + '">&#43;</button>';
-            html += '      <button class="authyo-unified-minimize-btn" id="authyo-unified-minimize" aria-label="Minimize" title="Minimize">&#8722;</button>';
-            html += '      <button class="authyo-unified-close-btn" id="authyo-unified-close" aria-label="' + escAttr(p.i18n.close) + '">&times;</button>';
-            html += '    </div>';
-            html += '  </div>';
-
-            // Messages area
-            html += '  <div class="authyo-unified-messages" id="authyo-unified-messages" role="log" aria-live="polite"></div>';
-
-            // Quick actions bar
-            // Quick actions - hidden in lead_only mode (lead capture starts automatically)
-            var isLeadOnly = (p.chatMode === 'lead_only');
-            html += '  <div class="authyo-unified-quick-actions" id="authyo-unified-quick-actions"' + (isLeadOnly ? ' style="display:none;"' : '') + '>';
-            if (!isLeadOnly) {
-                // Parameter buttons (instant answers)
-                var paramButtons = p.parameterButtons || [];
-                for (var pi = 0; pi < paramButtons.length; pi++) {
-                    html += '    <button class="authyo-unified-quick-btn authyo-unified-param-btn" data-action="parameter" data-trigger="' + escAttr(paramButtons[pi].trigger) + '">' + this.escHtml(paramButtons[pi].name) + '</button>';
-                }
-                // Suggested questions
-                var suggestions = p.suggestedQuestions || [];
-                for (var si = 0; si < suggestions.length; si++) {
-                    html += '    <button class="authyo-unified-quick-btn" data-action="suggest" data-question="' + escAttr(suggestions[si]) + '">' + this.escHtml(suggestions[si]) + '</button>';
-                }
-            }
-            html += '    <button class="authyo-unified-quick-btn authyo-unified-quick-contact" data-action="contact">' + this.escHtml(p.i18n.contact_us) + '</button>';
-            html += '  </div>';
-
-            // Input area
-            html += '  <div class="authyo-unified-input-area" id="authyo-unified-input-area">';
-            html += '    <form class="authyo-unified-input-form" id="authyo-unified-input-form">';
-            html += '      <textarea id="authyo-unified-input" placeholder="' + escAttr(p.placeholder) + '" rows="1"></textarea>';
-            html += '      <button type="submit" class="authyo-unified-send-btn" style="background-color:' + escAttr(color) + ';">';
-            html += '        <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>';
-            html += '      </button>';
-            html += '    </form>';
-            html += '  </div>';
-
-            // Footer (optional branding)
-            if (!p.hideBranding) {
-                html += '  <div class="authyo-unified-footer">';
-                html += '    <a href="https://authyo.io" target="_blank" rel="noopener">' + this.escHtml(p.i18n.powered_by) + '</a>';
-                html += '  </div>';
-            }
-            html += '</div>';
-
-            // Robot Launcher
-            html += '<button class="authyo-unified-launcher" id="authyo-unified-launcher" aria-label="' + escAttr(p.widgetTitle) + '">';
-            html += '  <div class="authyo-unified-launcher-robot">' + this.getRobotSVG() + '</div>';
-            html += '</button>';
-
-            $('#authyo-ai-chat-widget').html(html);
-
-            // Restore previous messages if any
-            if (this.state.history.length > 0) {
-                this.restoreMessages();
-            }
-        },
-
         getRobotMiniSVG: function () {
-            return '<svg viewBox="30 15 60 55" width="32" height="32" class="authyo-unified-mini-robot">' +
+            return '<svg viewBox="30 5 60 55" width="32" height="32" class="authyo-unified-mini-robot" aria-hidden="true">' +
                 '<rect x="36" y="28" width="48" height="25" rx="12" fill="#2a2a3a"/>' +
-                '<circle cx="50" cy="40" r="5" fill="#7DE4F7"/><circle cx="70" cy="40" r="5" fill="#7DE4F7"/>' +
+                '<circle class="authyo-robot-eye" cx="50" cy="40" r="5" fill="#7DE4F7"/><circle class="authyo-robot-eye" cx="70" cy="40" r="5" fill="#7DE4F7"/>' +
                 '<path d="M52,48 Q60,53 68,48" fill="none" stroke="#6DD8F7" stroke-width="1.5" stroke-linecap="round"/>' +
-                '<polygon points="60,14 57,22 63,22" fill="#FF9A2E"/><circle cx="60" cy="13" r="2" fill="#FFB347"/>' +
+                '<polygon class="authyo-accent-fill" points="60,14 57,22 63,22" fill="#FF9A2E"/><circle cx="60" cy="13" r="2" fill="#FFB347"/>' +
                 '</svg>';
         },
 
-        // ===== Events =====
+        // ===== Window =====
+        render: function () {
+            var $window = $('<div class="authyo-unified-window" id="authyo-unified-window" role="dialog"></div>').attr('aria-label', params.widgetTitle);
+
+            var $info = $('<div class="authyo-unified-header-info"></div>').append(
+                $('<span class="authyo-unified-header-title"></span>').text(params.widgetTitle),
+                $('<span class="authyo-unified-header-status" id="authyo-unified-status"></span>')
+            );
+            var $actions = $('<div class="authyo-unified-header-actions"></div>').append(
+                this.headerButton('authyo-unified-sound-toggle', '', ''),
+                this.headerButton('authyo-unified-new', ICONS.restart, t('new_chat')),
+                this.headerButton('authyo-unified-close', ICONS.close, t('close'))
+            );
+            $window.append(
+                $('<div class="authyo-unified-header"></div>').append(
+                    $('<div class="authyo-unified-header-left"></div>').append('<div class="authyo-unified-header-avatar">' + this.getRobotMiniSVG() + '</div>', $info),
+                    $actions
+                ),
+                '<div class="authyo-unified-messages" id="authyo-unified-messages" role="log" aria-live="polite" tabindex="0"></div>',
+                this.renderQuickActions(),
+                '<div class="authyo-unified-input-area" id="authyo-unified-input-area"></div>'
+            );
+            $window.find('#authyo-unified-messages').attr('aria-label', t('messages'));
+            if (params.showBranding) {
+                $window.append($('<div class="authyo-unified-footer"></div>').append(
+                    $('<a href="https://authyo.io" target="_blank" rel="noopener"></a>').text(t('powered_by'))
+                ));
+            }
+
+            var $launcher = $('<button type="button" class="authyo-unified-launcher" id="authyo-unified-launcher" aria-expanded="false" aria-controls="authyo-unified-window"></button>')
+                .attr('aria-label', t('open_chat', { title: params.widgetTitle }))
+                .append('<span class="authyo-unified-launcher-robot">' + this.getRobotSVG() + '</span>');
+
+            this.$widget.empty().append($window, $launcher);
+            this.showSoundState();
+            this.updateStatus();
+            this.restore();
+        },
+
+        headerButton: function (id, svg, title) {
+            return button('authyo-unified-header-btn').attr({ id: id, title: title, 'aria-label': title }).html(svg);
+        },
+
+        // Ready questions and "Contact Us" above the input.
+        renderQuickActions: function () {
+            var $bar = $('<div class="authyo-unified-quick-actions" id="authyo-unified-quick-actions"></div>');
+            if (params.chatMode === 'lead_only') return $bar;
+            if (params.chatMode === 'unified') {
+                button('authyo-unified-quick-btn authyo-unified-quick-contact', t('contact_us')).appendTo($bar);
+            }
+            (params.parameterButtons || []).forEach(function (item) {
+                button('authyo-unified-quick-btn authyo-unified-param-btn', item.name).attr('data-question', item.trigger).appendTo($bar);
+            });
+            (params.suggestedQuestions || []).forEach(function (question) {
+                button('authyo-unified-quick-btn', question).attr('data-question', question).appendTo($bar);
+            });
+            return $bar;
+        },
+
         bindEvents: function () {
             var self = this;
 
-            // Open/close
-            $('#authyo-unified-launcher').on('click', function () { self.toggleChat(); });
-            $('#authyo-unified-close').on('click', function () { self.toggleChat(); });
+            this.$widget
+                .on('pointerdown keydown', function () { self.quiet = false; })
+                .on('click', '#authyo-unified-launcher', function () { self.quiet = false; self.toggleChat(); })
+                .on('click', '#authyo-unified-close', function () { self.closeChat(); })
+                .on('click', '#authyo-unified-new', function () { self.confirmNewConversation(); })
+                .on('click', '#authyo-unified-sound-toggle', function () { self.toggleSound(); })
+                .on('click', '.authyo-unified-quick-contact', function () { self.startLeadCapture('visitor_initiated'); })
+                .on('click', '.authyo-unified-quick-btn[data-question]', function () {
+                    self.sendAIMessage($(this).attr('data-question'));
+                });
 
-            // Send message (AI mode)
-            $('#authyo-unified-input-form').on('submit', function (e) {
-                e.preventDefault();
-                if (self.state.mode === 'ai') {
-                    self.sendAIMessage();
-                }
-            });
-
-            // Textarea auto-resize + Enter to send
-            $('#authyo-unified-input').on('input', function () {
-                this.style.height = 'auto';
-                this.style.height = Math.min(this.scrollHeight, 100) + 'px';
-            }).on('keydown', function (e) {
-                if (e.key === 'Enter' && !e.shiftKey && self.state.mode === 'ai') {
-                    e.preventDefault();
-                    self.sendAIMessage();
-                }
-            });
-
-            // New conversation
-            $('#authyo-unified-new').on('click', function () { self.newConversation(); });
-
-            // Quick action: Contact Us
-            $(document).on('click', '.authyo-unified-quick-btn[data-action="contact"]', function () {
-                self.startLeadCapture('visitor_initiated');
-            });
-
-            // Quick action: Parameter button (instant answer)
-            $(document).on('click', '.authyo-unified-quick-btn[data-action="parameter"]', function () {
-                var trigger = $(this).data('trigger');
-                if (trigger) {
-                    $('#authyo-unified-input').val(trigger);
-                    self.sendAIMessage();
-                }
-            });
-
-            // Quick action: Suggested question
-            $(document).on('click', '.authyo-unified-quick-btn[data-action="suggest"]', function () {
-                var question = $(this).data('question');
-                if (question) {
-                    $('#authyo-unified-input').val(question);
-                    self.sendAIMessage();
-                }
-            });
-
-            // Sound toggle
-            $('#authyo-unified-sound-toggle').on('click', function () { self.toggleSound(); });
-
-            // Minimize
-            $('#authyo-unified-minimize').on('click', function (e) {
-                e.stopPropagation();
-                self.minimizeChat();
-            });
-
-            // ESC to close
+            // Escape closes the chat, unless the visitor is busy elsewhere on the page
             $(document).on('keydown', function (e) {
-                if (e.key === 'Escape' && self.state.chatOpen) self.toggleChat();
+                if (e.key !== 'Escape' || !self.chatOpen || (e.target !== document.body && !self.$widget[0].contains(e.target))) return;
+                if (!self.closeConfirm()) self.closeChat();
             });
 
-            // Save conversation to server when user navigates away or switches tab
-            $(window).on('beforeunload', function () {
-                self.flushSaveToServer();
-            });
+            // Save when the visitor leaves; look for news from another tab when they come back
+            $(window).on('pagehide', function () { self.saveToServer(); }).on('focus', function () { self.syncFromOtherTab(); });
             document.addEventListener('visibilitychange', function () {
-                if (document.visibilityState === 'hidden') {
-                    self.flushSaveToServer();
-                }
+                if (document.visibilityState === 'hidden') self.saveToServer();
+                else self.syncFromOtherTab();
             });
         },
 
-        // ===== Toggle Chat =====
         toggleChat: function () {
-            // If minimized, maximize instead of toggling
-            if (this.state.minimized) {
-                this.maximizeChat();
-                return;
-            }
-
-            this.state.chatOpen = !this.state.chatOpen;
-            var $window = $('#authyo-unified-window');
-            var $launcher = $('#authyo-unified-launcher');
-
-            if (this.state.chatOpen) {
-                $window.addClass('authyo-unified-visible');
-                $launcher.addClass('authyo-unified-launcher-open');
-                this.clearUnreadBadge();
-
-                // Welcome message on first open
-                if (this.state.history.length === 0) {
-                    // In lead_only mode - show greeting then go straight to lead form
-                    if (authyoUnifiedParams.chatMode === 'lead_only') {
-                        this.addBotMessage(authyoUnifiedParams.i18n.lead_only_greeting || "We're happy to help! Please leave your details and our team will connect with you shortly.");
-                        var self = this;
-                        setTimeout(function () {
-                            self.startLeadCapture('auto');
-                        }, 800);
-                        return;
-                    }
-
-                    // AI modes - check business hours then show welcome
-                    var isOnline = this.checkBusinessHours();
-                    if (!isOnline) {
-                        this.addBotMessage(this.getOfflineMessage());
-                    } else {
-                        var welcomeMsg = authyoUnifiedParams.welcomeMessage || 'Hi! How can I help you today?';
-                        this.addBotMessage(welcomeMsg);
-                    }
-                }
-                setTimeout(function () { $('#authyo-unified-input').focus(); }, 200);
-                // Start ambient robot animations
-                this.startAmbientCycle();
-            } else {
-                // Stop ambient robot animations
-                this.stopAmbientCycle();
-                // Show rating prompt if conversation had meaningful messages (3+) and not rated yet
-                if (this.state.history.length >= 4 && !this.state.rated) {
-                    this.showRatingPrompt();
-                    this.state.rated = true;
-                }
-                // Immediately save conversation to server on close
-                this.flushSaveToServer();
-                $window.removeClass('authyo-unified-visible');
-                $launcher.removeClass('authyo-unified-launcher-open');
-            }
+            if (this.chatOpen) this.closeChat();
+            else this.openChat();
         },
 
-        // ===== Minimize/Maximize =====
-        minimizeChat: function () {
-            this.state.minimized = true;
-            // Pause ambient animations when minimized
-            this.stopAmbientCycle();
-            $('#authyo-unified-window').removeClass('authyo-unified-visible').addClass('authyo-unified-minimized');
-            $('#authyo-unified-launcher').removeClass('authyo-unified-launcher-open');
-
-            // Show a small minimized indicator bar
-            var $mini = $('#authyo-unified-mini-bar');
-            if (!$mini.length) {
-                var color = authyoUnifiedParams.themeColor || '#0073aa';
-                $mini = $('<div id="authyo-unified-mini-bar" class="authyo-unified-mini-bar" style="background-color:' + escAttr(color) + ';">' +
-                    '<span>' + this.escHtml(authyoUnifiedParams.widgetTitle) + '</span>' +
-                    '<span class="authyo-unified-mini-badge">' + this.state.history.length + ' msgs</span>' +
-                    '</div>');
-                $('#authyo-ai-chat-widget').append($mini);
-                var self = this;
-                $mini.on('click', function () { self.maximizeChat(); });
-            } else {
-                $mini.find('.authyo-unified-mini-badge').text(this.state.history.length + ' msgs');
-                $mini.show();
-            }
-        },
-
-        maximizeChat: function () {
-            this.state.minimized = false;
-            $('#authyo-unified-mini-bar').hide();
-            $('#authyo-unified-window').removeClass('authyo-unified-minimized').addClass('authyo-unified-visible');
-            $('#authyo-unified-launcher').addClass('authyo-unified-launcher-open');
+        openChat: function () {
+            if (this.chatOpen) return;
+            this.chatOpen = true;
+            this.hideGreeting();
+            $('#authyo-unified-window').addClass('authyo-unified-visible');
+            $('#authyo-unified-launcher').addClass('authyo-unified-launcher-open').removeClass('authyo-unified-launcher-away').attr('aria-expanded', 'true');
+            this.unread = 0;
+            this.showUnread();
+            this.updateStatus();
+            this.getPass();
+            if (params.chatMode !== 'ai_only') this.loadForm(); // Ready when it is needed
+            if (!this.state.history.length) this.greet();
             this.scrollToBottom();
-            setTimeout(function () { $('#authyo-unified-input').focus(); }, 200);
-            // Resume ambient robot animations
+            this.focusInput();
             this.startAmbientCycle();
         },
 
-        // ===== New Conversation =====
-        newConversation: function () {
-            // Increment generation to invalidate any in-flight AJAX callbacks
-            this.state.generation = (this.state.generation || 0) + 1;
-            this.state.history = [];
-            this.state.leadData = {};
-            this.state.mode = 'ai';
-            this.state.isSending = false;
-            this.state.leadFieldIndex = 0;
-            this.state.currentField = null;
-            this.state.emailVerified = false;
-            this.state.phoneVerified = false;
-            this.state.selectedAuthWay = 'sms';
-            this.state.fallbackCount = 0;
-            this.state.leadContext = '';
-            this.state.rated = false;
-            this.state.minimized = false;
-            // Generate new session ID for the new conversation
-            this._sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-            try { sessionStorage.setItem('authyo_session_id', this._sessionId); } catch (e) {}
-
-            // Clear UI
-            $('#authyo-unified-messages').empty();
-            $('#authyo-unified-mini-bar').remove();
-            this.showAIInput();
-            this.showQuickActions();
-            this.addBotMessage(authyoUnifiedParams.welcomeMessage);
-
-            // Clear old localStorage and save fresh state
-            try { localStorage.removeItem(this.storageKey); } catch (e) {}
-            this.saveSessionState();
+        closeChat: function () {
+            if (!this.chatOpen) return;
+            this.chatOpen = false;
+            this.stopAmbientCycle();
+            $('#authyo-unified-confirm').remove();
+            this.saveToServer();
+            $('#authyo-unified-window').removeClass('authyo-unified-visible');
+            $('#authyo-unified-launcher').removeClass('authyo-unified-launcher-open').attr('aria-expanded', 'false').trigger('focus');
         },
 
-        // ===== Restore Messages =====
-        restoreMessages: function () {
-            var self = this;
-            this.state.history.forEach(function (msg) {
-                if (msg.role === 'user') {
-                    self.appendMessage(msg.content, 'user');
-                } else {
-                    self.appendMessage(msg.content, 'bot');
-                }
-            });
-            this.scrollToBottom();
-
-            // Restore correct input mode
-            if (this.state.mode === 'lead_capture') {
-                // Wait for leadConfig to load before processing fields
-                if (this.state.leadConfig.length > 0) {
-                    this.processNextLeadField();
-                } else {
-                    var waitInterval = setInterval(function () {
-                        if (self.state.leadConfig.length > 0) {
-                            clearInterval(waitInterval);
-                            self.processNextLeadField();
-                        }
-                    }, 500);
-                    setTimeout(function () {
-                        clearInterval(waitInterval);
-                        // Config never loaded, fallback to AI mode
-                        self.state.mode = 'ai';
-                        self.showAIInput();
-                        self.showQuickActions();
-                    }, 10000);
-                }
+        greet: function () {
+            if (params.chatMode === 'lead_only') {
+                this.addBotMessage(params.leadWelcome || t('lead_only_greeting'));
+                this.startLeadCapture('auto');
             } else {
-                this.showAIInput();
+                this.addBotMessage(this.isOpenNow() ? params.welcomeMessage : this.getOfflineMessage());
             }
         },
 
-        // ===== AI Chat =====
-        sendAIMessage: function () {
-            if (this.state.isSending) return;
+        // Ask first when there is something to lose.
+        confirmNewConversation: function () {
+            var self = this;
+            if (this.closeConfirm()) return;
+            if (!this.state.history.some(function (msg) { return msg.role === 'user'; })) {
+                this.newConversation();
+                return;
+            }
+            var $yes = button('authyo-unified-fb-btn primary', t('confirm_yes')).on('click', function () { self.newConversation(); });
+            $('<div class="authyo-unified-confirm" id="authyo-unified-confirm" role="group"></div>').attr('aria-label', t('confirm_new')).append(
+                $('<span></span>').text(t('confirm_new')), $yes,
+                button('authyo-unified-fb-btn', t('cancel')).on('click', function () { self.closeConfirm(); })
+            ).insertBefore('#authyo-unified-messages');
+            $yes.trigger('focus');
+        },
+
+        closeConfirm: function () {
+            var $confirm = $('#authyo-unified-confirm');
+            if (!$confirm.length) return false;
+            $confirm.remove();
+            $('#authyo-unified-new').trigger('focus');
+            return true;
+        },
+
+        newConversation: function () {
+            $('#authyo-unified-confirm').remove();
+            this.saveToServer(); // The end of the old chat
+            this.generation++;
+            this.starting = false;
+            this.isSending = false;
+            this.isSubmitting = false;
+            this.state = emptyState();
+            this.newSessionId();
+            this.stopResendTimer();
+            this.removeContactOffer();
+            $('#authyo-unified-messages').empty();
+            this.showIdleInput();
+            this.greet();
+            this.saveSessionState();
+            this.focusInput();
+        },
+
+        // Show the saved chat and go on where the visitor was.
+        restore: function () {
+            var self = this;
+            this.starting = true;
+            this.removeContactOffer();
+            this.state.history.forEach(function (msg) { self.appendMessage(msg); });
+            this.scrollToBottom();
+            if (this.state.mode !== 'lead_capture' || params.chatMode === 'ai_only') {
+                this.showIdleInput();
+                this.starting = false;
+                return;
+            }
+            this.showQuickActions(false);
+            this.setInputArea();
+            this.restoring = true; // Do not ask the question again that is already on screen
+            this.withForm(function () {
+                self.goOnWithForm();
+                self.starting = false;
+            });
+        },
+
+        goOnWithForm: function () {
+            if (this.state.otp) this.askOtp();
+            else if (this.state.checking === 'phone') this.askAuthWay();
+            else if (this.state.checking === 'email') this.offerRetry('email');
+            else this.nextQuestion();
+        },
+
+        // Leave the form without losing the answers.
+        backToChat: function () {
+            this.stopResendTimer();
+            this.state.paused = { otp: this.state.otp, checking: this.state.checking };
+            this.showIdleInput();
+            this.addBotMessage(t('form_kept'));
+            this.focusInput();
+        },
+
+        // Normal input after the form: the AI box, or without AI a button to start again.
+        showIdleInput: function () {
+            var self = this;
+            this.state.mode = 'ai';
+            this.state.otp = null;
+            if (params.chatMode !== 'lead_only') {
+                this.showAIInput();
+                this.showQuickActions(true);
+                return;
+            }
+            this.showQuickActions(false);
+            this.setInputArea(this.primaryButton(t(this.state.leadSent ? 'start_again' : 'leave_details'), function () {
+                self.startLeadCapture('visitor_initiated');
+            }));
+        },
+
+        // ===== AI chat =====
+        sendAIMessage: function (text) {
+            if (this.isSending || this.state.mode !== 'ai') return;
             var $input = $('#authyo-unified-input');
-            var message = $input.val().trim();
+            var message = (text || $input.val() || '').trim().slice(0, MAX_MESSAGE);
             if (!message) return;
 
+            // Answers given in the contact form are personal: they do not go to the AI
+            var history = this.state.history.filter(function (msg) { return !msg.form; }).slice(-10).map(function (msg) {
+                return { role: msg.role, content: msg.content };
+            });
+
+            this.removeContactOffer();
             this.addUserMessage(message);
-            $input.val('').css('height', 'auto');
-            $('#authyo-char-count').text('0');
+            if (!text) $input.val('').trigger('input');
+            this.askAI(message, history);
+        },
 
-            this.state.isSending = true;
+        askAI: function (message, history) {
+            this.isSending = true;
             this.setInputDisabled(true);
+            this.showTyping();
 
-            var self = this;
-            var gen = this.state.generation || 0;
-            var historyToSend = self.state.history.slice(0, -1).slice(-10);
-
-            // Try streaming first, fallback to regular AJAX
-            if (window.fetch && window.ReadableStream) {
-                this.sendStreamingMessage(message, historyToSend, gen);
+            if (window.fetch && window.ReadableStream && !this.noStreaming) {
+                this.sendStreamingMessage(message, history);
             } else {
-                this.sendRegularMessage(message, historyToSend, gen);
+                this.sendRegularMessage(message, history);
             }
         },
 
-        // Streaming AI response (word-by-word via SSE)
-        sendStreamingMessage: function (message, history, gen) {
+        // No answer from the AI: offer to ask again, and the contact form.
+        aiFailed: function (message, history, text) {
             var self = this;
-            self.showTyping();
+            var contact = params.chatMode === 'unified';
+            this.addBotMessage(text || t('error'));
+            if (contact) this.addBotMessage(t('error_contact'));
 
-            var timeoutId = setTimeout(function () {
-                if ((self.state.generation || 0) !== gen) return;
-                self.hideTyping();
-                self.state.isSending = false;
-                self.setInputDisabled(false);
-                self.addBotMessage(authyoUnifiedParams.i18n.timeout);
-            }, 60000);
+            var $offer = $('<div class="authyo-unified-fallback-btns"></div>').append(
+                button('authyo-unified-fb-btn' + (contact ? '' : ' primary'), t('retry')).on('click', function () {
+                    if (self.isSending || self.state.mode !== 'ai') return;
+                    self.removeContactOffer();
+                    self.askAI(message, history);
+                })
+            );
+            if (contact) {
+                button('authyo-unified-fb-btn primary', t('contact_us')).on('click', function () {
+                    self.state.leadContext = message;
+                    self.startLeadCapture('visitor_initiated');
+                }).prependTo($offer);
+                this.$widget.addClass('authyo-offers-contact');
+            }
+            $('#authyo-unified-messages').append($offer);
+            this.scrollToBottom();
+        },
 
-            fetch(authyoUnifiedParams.restUrl + 'chat-stream', {
+        // The answer is complete: free the input and show it.
+        endAnswer: function (show) {
+            this.hideTyping();
+            this.isSending = false;
+            this.setInputDisabled(false);
+            show();
+            this.saveSessionState();
+            this.focusInput();
+        },
+
+        // Answer word by word (server-sent events).
+        sendStreamingMessage: function (message, history) {
+            var self = this;
+            var generation = this.generation;
+            var decoder = new TextDecoder();
+            var reader = null;
+            var timer = null;
+            var ended = false;
+            var buffer = '';      // Unfinished line from the last network chunk
+            var fullText = '';
+            var noAnswer = false; // The server says the AI had no answer
+            var failed = false;   // The server says the AI has a problem
+            var cutOff = false;   // The answer ended too early
+            var $partial = null;
+
+            // Every way out goes through here, once. Returns false if there is nothing left to do.
+            function end() {
+                if (ended) return false;
+                ended = true;
+                clearTimeout(timer);
+                if (reader) reader.cancel().catch(function () {});
+                if ($partial) $partial.remove(); // The final answer is added as a normal message
+                return self.generation === generation; // false: the visitor started a new chat
+            }
+
+            function endWith(show) {
+                var el = document.getElementById('authyo-unified-messages');
+                var place = $partial && el && !self.isAtEnd() ? el.scrollTop : -1;
+                if (end()) self.endAnswer(show);
+                if (place >= 0) el.scrollTop = place; // The visitor reads further up
+            }
+
+            function endWithProblem(text) {
+                endWith(function () { self.aiFailed(message, history, text); });
+            }
+
+            function endWithMessage(text) {
+                endWith(function () { self.addBotMessage(text); });
+            }
+
+            function useRegular() {
+                if (end()) self.sendRegularMessage(message, history);
+            }
+
+            function wait(ms, onTimeout) {
+                clearTimeout(timer);
+                timer = setTimeout(onTimeout, ms);
+            }
+
+            function finish() {
+                if (!fullText.trim()) {
+                    if (failed) endWithProblem();
+                    else useRegular(); // This server cannot stream: get the answer in one piece
+                } else if (noAnswer || fullText.indexOf(FALLBACK_MARK) !== -1) {
+                    endWith(function () { self.showFallback(message); });
+                } else {
+                    endWith(function () {
+                        self.addBotMessage(fullText + (cutOff ? '\n\n' + t('cut_off') : ''));
+                        self.maybeAskRating();
+                    });
+                }
+            }
+
+            // Returns true when the server says the answer is complete.
+            function readLine(line) {
+                line = line.trim();
+                if (line.indexOf('data: ') !== 0) return false;
+                line = line.substring(6);
+                if (line === '[DONE]') return true;
+                try {
+                    var data = JSON.parse(line);
+                    fullText += data.chunk || '';
+                    if (data.fallback) noAnswer = true;
+                    if (data.error) failed = true;
+                    if (data.cut) cutOff = true;
+                } catch (e) { /* not one of ours */ }
+                return false;
+            }
+
+            function showPartial() {
+                var text = visibleText(fullText);
+                if (!text.trim()) return;
+                var atEnd = self.isAtEnd();
+                if (!$partial) {
+                    self.hideTyping();
+                    // aria-hidden: screen readers get the finished message instead of every word
+                    $partial = $('<div class="authyo-unified-msg-row bot" aria-hidden="true">' +
+                        '<div class="authyo-unified-msg-avatar">' + self.getRobotMiniSVG() + '</div>' +
+                        '<div class="authyo-unified-msg-bubble bot" dir="auto"><span class="authyo-streaming-text"></span></div></div>');
+                    $('#authyo-unified-messages').append($partial);
+                }
+                $partial.find('.authyo-streaming-text').html(window.authyoFormatMessage(text));
+                if (atEnd) self.scrollToBottom();
+            }
+
+            function processChunk(result) {
+                if (ended) return;
+                if (self.generation !== generation) { end(); return; }
+
+                buffer += result.done ? '\n' : decoder.decode(result.value, { stream: true });
+                var lines = buffer.split('\n');
+                buffer = lines.pop();
+                var complete = lines.some(readLine);
+                if (!complete && result.done) cutOff = true;
+                if (complete || result.done) { finish(); return; }
+
+                showPartial();
+                wait(45000, function () { cutOff = true; finish(); }); // Connection went quiet: keep what we have
+                return reader.read().then(processChunk);
+            }
+
+            wait(60000, function () { endWithProblem(t('timeout')); });
+
+            fetch(params.restUrl + 'chat-stream', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: message, history: history })
+                body: JSON.stringify({ message: message, history: history, authyo_pass: this.getPass() })
             }).then(function (response) {
-                clearTimeout(timeoutId);
-                if ((self.state.generation || 0) !== gen) return;
+                if (ended) return;
 
-                // Check if response is JSON (non-streaming: parameter match or error)
+                // JSON means no stream: a ready answer or an error
                 var contentType = response.headers.get('content-type') || '';
                 if (contentType.indexOf('application/json') !== -1) {
                     return response.json().then(function (res) {
-                        self.hideTyping();
-                        self.state.isSending = false;
-                        self.setInputDisabled(false);
-                        if (res.success) {
-                            if (res.is_fallback && !res.is_error) {
-                                // Don't show the raw reply — handleFallback shows the proper message
-                                self.state.fallbackCount++;
-                                self.state.leadContext = message;
-                                self.handleFallback(res);
-                            } else {
-                                self.addBotMessage(res.reply);
-                            }
+                        if (res.code === 'check_needed') {
+                            useRegular(); // Gets a pass first
+                        } else if (res.code === 'no_streaming') {
+                            self.noStreaming = true; // This AI provider cannot stream; do not try again
+                            useRegular();
+                        } else if (response.status === 429) {
+                            endWithMessage(t('rate_limited'));
+                        } else if (res.success) {
+                            endWith(function () { self.showReply(res, message); });
                         } else {
-                            self.addBotMessage(authyoUnifiedParams.i18n.error);
+                            endWithProblem();
                         }
-                        $('#authyo-unified-input').focus();
                     });
                 }
 
-                // Streaming response - read chunks
-                self.hideTyping();
-                var reader = response.body.getReader();
-                var decoder = new TextDecoder();
-                var fullText = '';
-                var $botMsg = null;
-
-                function processChunk(result) {
-                    if (result.done || (self.state.generation || 0) !== gen) {
-                        // Stream complete — remove cursor and streaming class
-                        if ($botMsg) {
-                            $botMsg.find('.authyo-streaming-cursor').remove();
-                            $botMsg.find('.authyo-streaming').removeClass('authyo-streaming');
-                        }
-                        self.state.isSending = false;
-                        self.setInputDisabled(false);
-                        if (fullText) {
-                            // Check for fallback
-                            if (fullText.indexOf('[FALLBACK]') !== -1) {
-                                // Remove the [FALLBACK] bubble — handleFallback shows the proper message
-                                if ($botMsg) {
-                                    $botMsg.remove();
-                                }
-                                self.state.fallbackCount++;
-                                self.state.leadContext = message;
-                                self.handleFallback({ is_fallback: true, fallback_message: authyoUnifiedParams.fallbackMessage });
-                                // Save cleaned text to history (without [FALLBACK] marker)
-                                var cleanText = fullText.replace('[FALLBACK]', '').trim();
-                                if (cleanText) {
-                                    self.state.history.push({ role: 'assistant', content: cleanText });
-                                }
-                            } else {
-                                self.state.history.push({ role: 'assistant', content: fullText });
-                            }
-                            self.saveSessionState();
-                        }
-                        // Robot talking animation when stream completes
-                        self.setRobotAnimation('talking', 800);
-                        self.playNotificationSound();
-                        $('#authyo-unified-input').focus();
-                        return;
-                    }
-
-                    var text = decoder.decode(result.value, { stream: true });
-                    var lines = text.split('\n');
-
-                    lines.forEach(function (line) {
-                        line = line.trim();
-                        if (!line || line.indexOf('data: ') !== 0) return;
-                        var jsonStr = line.substring(6);
-                        if (jsonStr === '[DONE]') return;
-
-                        try {
-                            var data = JSON.parse(jsonStr);
-                            if (data.chunk) {
-                                fullText += data.chunk;
-                                if (!$botMsg) {
-                                    // Create bot message bubble for streaming
-                                    var avatarHtml = '<div class="authyo-unified-msg-avatar">' + self.getRobotMiniSVG() + '</div>';
-                                    $botMsg = $('<div class="authyo-unified-msg-row bot">' + avatarHtml +
-                                        '<div class="authyo-unified-msg-bubble bot authyo-streaming">' +
-                                        '<span class="authyo-streaming-text"></span>' +
-                                        '<span class="authyo-streaming-cursor">|</span>' +
-                                        '</div></div>');
-                                    $('#authyo-unified-messages').append($botMsg);
-                                }
-                                $botMsg.find('.authyo-streaming-text').html(self.formatMessage(fullText));
-                                self.scrollToBottom();
-                            }
-                        } catch (e) { /* ignore parse errors */ }
-                    });
-
-                    return reader.read().then(processChunk);
-                }
-
+                reader = response.body.getReader();
                 return reader.read().then(processChunk);
-            }).catch(function (err) {
-                clearTimeout(timeoutId);
-                if ((self.state.generation || 0) !== gen) return;
-                // Fallback to regular AJAX on fetch error
-                self.hideTyping();
-                self.sendRegularMessage(message, history, gen);
+            }).catch(function () {
+                cutOff = true;
+                if (fullText.trim()) finish(); // The connection broke: do not pay for a second answer
+                else useRegular();
             });
         },
 
-        // Regular (non-streaming) AI response
-        sendRegularMessage: function (message, history, gen) {
+        // Answer in one piece.
+        sendRegularMessage: function (message, history) {
             var self = this;
-            self.showTyping();
-
-            var timeoutId = setTimeout(function () {
-                if ((self.state.generation || 0) !== gen) return;
-                self.hideTyping();
-                self.state.isSending = false;
-                self.setInputDisabled(false);
-                self.addBotMessage(authyoUnifiedParams.i18n.timeout);
-            }, 45000);
-
-            $.ajax({
-                url: authyoUnifiedParams.restUrl + 'chat',
-                method: 'POST',
-                contentType: 'application/json',
-                data: JSON.stringify({ message: message, history: history }),
-                success: function (res) {
-                    clearTimeout(timeoutId);
-                    if ((self.state.generation || 0) !== gen) return;
-                    self.hideTyping();
-                    self.state.isSending = false;
-                    self.setInputDisabled(false);
-
-                    if (res.success) {
-                        if (res.is_error && res.error_debug) {
-                            // Error debug info available in res.error_debug if needed.
-                        }
-                        if (res.is_fallback && !res.is_error) {
-                            // Don't show the raw [FALLBACK] reply — handleFallback shows the proper message
-                            self.state.fallbackCount++;
-                            self.state.leadContext = message;
-                            self.handleFallback(res);
-                        } else {
-                            self.addBotMessage(res.reply);
-                        }
-                    } else {
-                        self.addBotMessage(authyoUnifiedParams.i18n.error);
-                    }
-                    $('#authyo-unified-input').focus();
-                },
-                error: function (xhr) {
-                    clearTimeout(timeoutId);
-                    if ((self.state.generation || 0) !== gen) return;
-                    self.hideTyping();
-                    self.state.isSending = false;
-                    self.setInputDisabled(false);
-                    var msg = authyoUnifiedParams.i18n.error;
-                    if (xhr.status === 429) msg = authyoUnifiedParams.i18n.rate_limited;
-                    self.addBotMessage(msg);
-                    $('#authyo-unified-input').focus();
-                }
-            });
+            if (!$('#authyo-unified-typing').length) this.showTyping();
+            this.post(params.restUrl + 'chat', { message: message, history: history }, function (res, status) {
+                self.endAnswer(function () {
+                    if (res.success && res.is_error) self.aiFailed(message, history, res.reply);
+                    else if (res.success) self.showReply(res, message);
+                    else if (status === 429) self.addBotMessage(t('rate_limited'));
+                    else self.aiFailed(message, history, res.timeout ? t('timeout') : status === 0 ? t('network_error') : '');
+                });
+            }, true);
         },
 
-        // ===== Fallback Handling =====
-        handleFallback: function (res) {
-            var self = this;
-            var p = authyoUnifiedParams;
-            var fallbackMsg = res.fallback_message || p.fallbackMessage;
-
-            if (fallbackMsg) {
-                this.addBotMessage(fallbackMsg);
+        showReply: function (res, message) {
+            if (res.is_fallback && !res.is_error) {
+                this.showFallback(message);
+                return;
             }
-
-            // In unified mode: always offer lead capture
-            if (p.chatMode === 'unified') {
-                this.addBotMessage(p.i18n.contact_prompt);
-                this.showFallbackButtons();
-            }
-            // In ai_only mode: just show the message (already shown above)
+            this.addBotMessage(res.reply || t('error'));
+            if (!res.is_error) this.maybeAskRating();
         },
 
-        showFallbackButtons: function () {
+        // The AI has no answer: say so, and offer the contact form if the owner wants that.
+        showFallback: function (question) {
+            this.state.fallbackCount++;
+            this.state.leadContext = question;
+            this.addBotMessage(params.fallbackMessage);
+            if (params.chatMode === 'unified' && params.fallbackAction !== 'message') {
+                this.addBotMessage(t('contact_prompt'));
+                this.showContactOffer();
+            }
+        },
+
+        showContactOffer: function () {
             var self = this;
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var p = authyoUnifiedParams;
-
-            var $btns = $('<div class="authyo-unified-fallback-btns"></div>');
-            $btns.append('<button class="authyo-unified-fb-btn primary" style="background-color:' + escAttr(color) + ';">' + this.escHtml(p.i18n.yes_contact) + '</button>');
-            $btns.append('<button class="authyo-unified-fb-btn secondary">' + this.escHtml(p.i18n.no_thanks) + '</button>');
-
-            $('#authyo-unified-messages').append($btns);
+            var $offer = $('<div class="authyo-unified-fallback-btns"></div>').append(
+                button('authyo-unified-fb-btn primary', t('yes_contact')).on('click', function () {
+                    self.addUserMessage(t('yes_contact'));
+                    self.startLeadCapture('fallback');
+                }),
+                button('authyo-unified-fb-btn secondary', t('no_thanks')).on('click', function () {
+                    self.removeContactOffer();
+                    self.addUserMessage(t('no_thanks'));
+                    self.addBotMessage(t('no_thanks_reply'));
+                    self.focusInput();
+                })
+            );
+            $('#authyo-unified-messages').append($offer);
+            this.$widget.addClass('authyo-offers-contact'); // Hides "Contact Us", which does the same
             this.scrollToBottom();
-
-            var fbClicked = false;
-            $btns.find('.primary').on('click', function () {
-                if (fbClicked) return;
-                fbClicked = true;
-                $btns.remove();
-                self.addUserMessage(p.i18n.yes_contact);
-                self.startLeadCapture('fallback');
-            });
-
-            $btns.find('.secondary').on('click', function () {
-                if (fbClicked) return;
-                fbClicked = true;
-                $btns.remove();
-                self.addUserMessage(p.i18n.no_thanks);
-                self.addBotMessage(p.i18n.no_thanks_reply);
-            });
         },
 
-        // ===== Lead Capture Mode =====
+        removeContactOffer: function () {
+            $('.authyo-unified-fallback-btns').remove();
+            this.$widget.removeClass('authyo-offers-contact');
+        },
+
+        // ===== Contact form =====
         startLeadCapture: function (trigger) {
-            this.state.mode = 'lead_capture';
-            this.state.leadFieldIndex = 0;
-            this.state.emailVerified = false;
-            this.state.phoneVerified = false;
-            this.hideQuickActions();
-            // Robot welcoming animation (auto-reverts to idle after 1.6s)
-            this.setRobotAnimation('welcoming', 1600);
-
-            if (trigger === 'visitor_initiated') {
-                this.addBotMessage(authyoUnifiedParams.i18n.lead_intro);
-            }
-
-            if (this.state.leadConfig.length === 0) {
-                // Config not loaded yet, wait
-                this.addBotMessage(authyoUnifiedParams.i18n.loading);
-                var self = this;
-                var waitInterval = setInterval(function () {
-                    if (self.state.leadConfig.length > 0) {
-                        clearInterval(waitInterval);
-                        self.removeLastBotMessage();
-                        self.processNextLeadField();
-                    }
-                }, 500);
-                setTimeout(function () {
-                    clearInterval(waitInterval);
-                    if (self.state.leadConfig.length === 0) {
-                        self.removeLastBotMessage();
-                        self.addBotMessage(authyoUnifiedParams.i18n.error);
-                        self.state.mode = 'ai';
-                        self.showAIInput();
-                        self.showQuickActions();
-                    }
-                }, 10000);
-                return;
-            }
-
-            this.processNextLeadField();
-        },
-
-        processNextLeadField: function () {
-            if (this.state.leadFieldIndex >= this.state.leadConfig.length) {
-                this.submitLead();
-                return;
-            }
-
-            var field = this.state.leadConfig[this.state.leadFieldIndex];
-            this.state.currentField = field;
-            var label = (field.label || '').toLowerCase();
-            var type = field.type || 'text';
-
-            // Skip fields we already have from AI conversation context
-            if (label.includes('name') && this.state.leadData.name) {
-                this.state.leadFieldIndex++;
-                this.processNextLeadField();
-                return;
-            }
-
-            if (type === 'email') {
-                this.askEmail(field);
-            } else if (label.includes('name')) {
-                this.askName(field);
-            } else if (type === 'tel' || label.includes('phone') || label.includes('mobile')) {
-                this.askPhone(field);
-            } else if (label.includes('message') || type === 'textarea') {
-                this.askMessage(field);
-            } else if (type === 'select') {
-                this.askSelect(field);
-            } else if (type === 'radio') {
-                this.askRadio(field);
-            } else if (type === 'checkbox') {
-                this.askCheckbox(field);
-            } else if (type === 'number') {
-                this.askGenericField(field, 'number');
-            } else if (type === 'date') {
-                this.askGenericField(field, 'date');
-            } else if (label.includes('address')) {
-                this.askGenericField(field, 'textarea');
-            } else {
-                this.askGenericField(field, 'text');
-            }
-        },
-
-        // --- Lead Field: Name ---
-        askName: function (field) {
-            this.addBotMessage(field.bot_message || authyoUnifiedParams.i18n.ask_name);
-            this.showLeadInput(field, 'text', function (val) {
-                if (!Unified.patterns.name.test(val)) {
-                    Unified.showInputError(authyoUnifiedParams.i18n.invalid_name);
-                    return;
-                }
-                Unified.addUserMessage(val);
-                Unified.state.leadData.name = val;
-                if (field.name) Unified.state.leadData[field.name] = val;
-                Unified.state.leadFieldIndex++;
-                Unified.processNextLeadField();
-            });
-        },
-
-        // --- Lead Field: Email ---
-        askEmail: function (field) {
-            this.addBotMessage(field.bot_message || authyoUnifiedParams.i18n.ask_email);
-            this.showLeadInput(field, 'email', function (val) {
-                if (!Unified.patterns.email.test(val)) {
-                    Unified.showInputError(authyoUnifiedParams.i18n.invalid_email);
-                    return;
-                }
-                Unified.addUserMessage(val);
-                Unified.state.leadData.email = val;
-                if (field.name) Unified.state.leadData[field.name] = val;
-
-                if (field.verify_otp === false || !authyoUnifiedParams.apiConfigured) {
-                    Unified.state.emailVerified = true;
-                    Unified.state.leadFieldIndex++;
-                    Unified.processNextLeadField();
-                } else {
-                    Unified.sendEmailOtp(val);
-                }
-            });
-        },
-
-        sendEmailOtp: function (email) {
-            this.addBotMessage(authyoUnifiedParams.i18n.sending_otp + ' ' + email + '...');
-            this.setInputDisabled(true);
+            if (this.state.mode === 'lead_capture') return; // Already answering: keep the answers
             var self = this;
-            var url = authyoUnifiedParams.leadRestUrl + 'send-email-otp';
-            var payload = { email: email };
-
-            $.ajax({
-                url: url,
-                method: 'POST',
-                data: payload,
-                success: function (res) {
-                    self.setInputDisabled(false);
-                    if (res.success) {
-                        self.addBotMessage(authyoUnifiedParams.i18n.otp_sent_email);
-                        var maskId = res.maskId || (res.data && res.data.maskId) || null;
-                        if (maskId) self.state.leadData.emailMaskId = maskId;
-                        self.askOtp('email');
-                    } else {
-                        var errMsg = res.message || authyoUnifiedParams.i18n.otp_error;
-                        self.addBotMessage(errMsg);
-                        self.showRetryButton(function () { self.sendEmailOtp(email); });
-                    }
-                },
-                error: function (xhr) {
-                    self.setInputDisabled(false);
-                    var msg = (xhr.responseJSON && xhr.responseJSON.message) || authyoUnifiedParams.i18n.otp_error;
-                    self.addBotMessage(msg);
-                    self.showRetryButton(function () { self.sendEmailOtp(email); });
-                }
-            });
-        },
-
-        // --- Lead Field: OTP ---
-        _resendTimer: null,
-
-        askOtp: function (type) {
-            this.addBotMessage(authyoUnifiedParams.i18n.enter_otp);
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var inputHtml = '<form class="authyo-unified-lead-form" id="authyo-unified-lead-form">' +
-                '<input type="text" id="authyo-unified-lead-input" placeholder="123456" maxlength="6" inputmode="numeric" pattern="\\d*" required style="flex:1;">' +
-                '<button type="submit" style="background-color:' + escAttr(color) + ';">' + this.escHtml(authyoUnifiedParams.i18n.verify) + '</button>' +
-                '</form>' +
-                '<div class="authyo-unified-resend-row" id="authyo-unified-resend-row">' +
-                '<button type="button" id="authyo-unified-resend-btn" class="authyo-unified-resend-btn" disabled>' +
-                this.escHtml(authyoUnifiedParams.i18n.resend_otp || 'Resend OTP') +
-                ' (<span id="authyo-unified-resend-timer">60</span>s)' +
-                '</button>' +
-                '</div>';
-
-            this.setInputArea(inputHtml);
-            var self = this;
-
-            // Start 60-second countdown for resend
-            this.startResendTimer(type);
-
-            $('#authyo-unified-lead-form').on('submit', function (e) {
-                e.preventDefault();
-                var otp = $('#authyo-unified-lead-input').val().trim();
-                if (!/^\d{4,6}$/.test(otp)) {
-                    self.showInputError(authyoUnifiedParams.i18n.invalid_otp);
-                    return;
-                }
-                self.clearResendTimer();
-                self.addUserMessage('\u2022\u2022\u2022\u2022\u2022\u2022'); // Mask OTP in chat
-                self.verifyOtp(type, otp);
-            });
-
-            // Resend OTP button click
-            $('#authyo-unified-resend-btn').on('click', function () {
-                if ($(this).prop('disabled')) return;
-                self.clearResendTimer();
-                if (type === 'email') {
-                    self.addBotMessage(authyoUnifiedParams.i18n.sending_otp + ' ' + self.state.leadData.email + '...');
-                    self.sendEmailOtp(self.state.leadData.email);
-                } else {
-                    self.addBotMessage(authyoUnifiedParams.i18n.sending_otp_via + ' ' + self.state.selectedAuthWay.toUpperCase() + '...');
-                    self.sendPhoneOtp();
-                }
-            });
-
-            setTimeout(function () { $('#authyo-unified-lead-input').focus(); }, 100);
-        },
-
-        startResendTimer: function (type) {
-            this.clearResendTimer();
-            var seconds = 60;
-            var $btn = $('#authyo-unified-resend-btn');
-            var $timer = $('#authyo-unified-resend-timer');
-
-            $btn.prop('disabled', true);
-            $timer.text(seconds);
-
-            this._resendTimer = setInterval(function () {
-                seconds--;
-                $timer.text(seconds);
-                if (seconds <= 0) {
-                    clearInterval(this._resendTimer);
-                    this._resendTimer = null;
-                    $btn.prop('disabled', false);
-                    $btn.html(authyoUnifiedParams.i18n.resend_otp || 'Resend OTP');
-                }
-            }.bind(this), 1000);
-        },
-
-        clearResendTimer: function () {
-            if (this._resendTimer) {
-                clearInterval(this._resendTimer);
-                this._resendTimer = null;
+            if (this.isSending) {
+                // An answer still on its way would land in the middle of the form
+                this.generation++;
+                this.isSending = false;
+                this.hideTyping();
             }
-        },
-
-        verifyOtp: function (type, otp) {
-            var endpoint = type === 'email' ? 'verify-email-otp' : 'verify-phone-otp';
-            var payload = { otp: otp };
-
-            if (type === 'email') {
-                payload.email = this.state.leadData.email;
-                payload.maskId = this.state.leadData.emailMaskId || '';
-            } else {
-                payload.phone = this.state.leadData.phone;
-                payload.country_code = this.state.leadData.country_code;
-                payload.auth_way = this.state.selectedAuthWay;
-                payload.maskId = this.state.leadData.phoneMaskId || '';
-            }
-
-            var url = authyoUnifiedParams.leadRestUrl + endpoint;
-
-            this.setInputDisabled(true);
-            var self = this;
-
-            $.ajax({
-                url: url,
-                method: 'POST',
-                data: payload,
-                success: function (res) {
-                    self.setInputDisabled(false);
-                    if (res.success) {
-                        var badge = '<span class="authyo-unified-verified">' + (type === 'email' ? 'Email' : 'Phone') + ' ' + Unified.escHtml(authyoUnifiedParams.i18n.verified) + ' &#10003;</span>';
-                        self.appendMessage(badge, 'bot', true);
-                        if (type === 'email') self.state.emailVerified = true;
-                        else self.state.phoneVerified = true;
-                        self.state.leadFieldIndex++;
-                        self.processNextLeadField();
-                    } else {
-                        self.addBotMessage(authyoUnifiedParams.i18n.otp_incorrect);
-                        self.askOtp(type); // retry
-                    }
-                },
-                error: function (xhr) {
-                    self.setInputDisabled(false);
-                    self.addBotMessage(authyoUnifiedParams.i18n.otp_incorrect);
-                    self.askOtp(type);
-                }
-            });
-        },
-
-        // --- Lead Field: Phone ---
-        askPhone: function (field) {
-            if (this.state.countries.length === 0) {
-                this.addBotMessage(authyoUnifiedParams.i18n.loading);
-                var self = this;
-                $.getJSON(authyoUnifiedParams.countryListUrl, function (data) {
-                    self.state.countries = data.data || data || [];
-                    self.removeLastBotMessage();
-                    self.showCountrySelector(field);
-                }).fail(function () {
-                    self.removeLastBotMessage();
-                    self.showCountrySelector(field);
+            this.removeContactOffer();
+            if (this.state.paused) {
+                // Go on where the visitor left the form
+                $.extend(this.state, { mode: 'lead_capture', paused: null }, this.state.paused);
+                this.showQuickActions(false);
+                this.setInputArea();
+                this.withForm(function () {
+                    if (self.state.otp) self.addBotMessage(self.codeSentText(self.state.otp.type));
+                    self.goOnWithForm();
                 });
                 return;
             }
-            this.showCountrySelector(field);
+            $.extend(this.state, {
+                mode: 'lead_capture', leadData: {}, leadFieldIndex: 0, returnAfter: null,
+                otp: null, sent: null, checking: '', emailVerified: false, phoneVerified: false
+            });
+            this.showQuickActions(false);
+            this.setInputArea();
+            this.setRobotAnimation('welcoming', 1600);
+
+            if (trigger === 'visitor_initiated') this.addBotMessage(t('lead_intro'));
+            if (params.privacyNote) {
+                this.addBotMessage(params.privacyNote + (params.privacyUrl ? ' [' + t('privacy_policy') + '](' + params.privacyUrl + ')' : ''));
+            }
+            this.withForm(function () { self.nextQuestion(); });
         },
 
-        showCountrySelector: function (field) {
-            this.addBotMessage(field.bot_message || authyoUnifiedParams.i18n.select_country);
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var options = '<option value="">' + this.escHtml(authyoUnifiedParams.i18n.select_country_option) + '</option>';
-            this.state.countries.forEach(function (c) {
-                var code = c.countryCode || c.dial_code || '';
-                options += '<option value="' + escAttr(code) + '" data-name="' + escAttr(c.name) + '">' + Unified.escHtml(c.name) + ' (' + Unified.escHtml(code) + ')</option>';
+        // Run next when the questions are known.
+        withForm: function (next) {
+            var self = this;
+            var generation = this.generation;
+            function failed() {
+                if (self.generation !== generation) return;
+                self.hideTyping();
+                self.formRequest = null;
+                self.starting = false;
+                var last = self.state.history[self.state.history.length - 1];
+                if (!last || last.content !== t('error')) self.addBotMessage(t('error'));
+                // The answers so far are kept
+                self.setInputArea(self.primaryButton(t('retry'), function () {
+                    self.setInputArea();
+                    self.withForm(next);
+                }));
+            }
+            if (!this.fields.length) this.showTyping();
+            this.loadForm().then(function () {
+                if (self.generation !== generation) return;
+                if (!self.fields.length) { failed(); return; }
+                self.hideTyping();
+                next();
+            }, failed);
+        },
+
+        // Two questions may have the same label: the second is kept as "Label (2)".
+        metaKey: function (field) {
+            var label = field.label || field.name || '';
+            var same = this.fields.filter(function (other) { return (other.label || other.name || '') === label && !roleOf(other); });
+            var number = same.indexOf(field) + 1;
+            return number > 1 ? label + ' (' + number + ')' : label;
+        },
+
+        // Keep an answer under its label, and under its field name for CF7/WPForms.
+        saveAnswer: function (field, value) {
+            var data = this.state.leadData;
+            var role = roleOf(field);
+            if (role) {
+                data[role] = value;
+            } else {
+                if (!data.meta) data.meta = {};
+                data.meta[this.metaKey(field)] = value;
+            }
+            if (field.name && field.name !== 'phone') {
+                data[field.name] = role === 'phone' ? (data.country_code || '') + value : value;
+            }
+        },
+
+        answerTo: function (field) {
+            var data = this.state.leadData;
+            var role = roleOf(field);
+            if (role === 'phone' && data.phone) return ((data.country_code || '') + ' ' + data.phone).trim();
+            return (role ? data[role] : (data.meta || {})[this.metaKey(field)]) || '';
+        },
+
+        // Forget an answer, for example when the question is skipped after "Change email".
+        clearAnswer: function (field) {
+            var data = this.state.leadData;
+            var role = roleOf(field);
+            if (role) delete data[role];
+            if (data.meta) delete data.meta[this.metaKey(field)];
+            if (field.name) delete data[field.name];
+            if (role === 'email') this.state.emailVerified = false;
+            if (role === 'phone') {
+                delete data.country_code;
+                delete data.country_name;
+                this.state.phoneVerified = false;
+            }
+        },
+
+        questionDone: function () {
+            this.state.otp = null;
+            this.state.checking = '';
+            this.state.leadFieldIndex++;
+            this.nextQuestion();
+        },
+
+        skipQuestion: function (field) {
+            this.clearAnswer(field);
+            this.addUserMessage(t('skip'));
+            this.questionDone();
+        },
+
+        // Ask one question again, then go back to the summary or send at once.
+        askAgain: function (index, returnTo) {
+            this.state.leadFieldIndex = index;
+            this.state.returnAfter = index;
+            this.state.returnTo = returnTo;
+            this.nextQuestion();
+        },
+
+        // The server does not accept a contact detail: ask for it again, then send.
+        askContactAgain: function (role) {
+            for (var i = 0; i < this.fields.length; i++) {
+                if (roleOf(this.fields[i]) === role) {
+                    this.state[role + 'Verified'] = false;
+                    this.askAgain(i, 'submit');
+                    return true;
+                }
+            }
+            return false;
+        },
+
+        nextQuestion: function () {
+            var self = this;
+            var state = this.state;
+            state.checking = '';
+            if (state.returnAfter !== null && state.leadFieldIndex > state.returnAfter) {
+                state.returnAfter = null;
+                state.leadFieldIndex = this.fields.length;
+                if (state.returnTo === 'submit') {
+                    this.submitLead();
+                    return;
+                }
+            }
+            if (state.leadFieldIndex >= this.fields.length) {
+                if (this.fields.length > 1) this.showReview();
+                else this.submitLead();
+                return;
+            }
+
+            var field = this.fields[state.leadFieldIndex];
+            var role = roleOf(field);
+            var type = field.type || 'text';
+            var own = field.bot_message; // The owner's own question text
+
+            if (role === 'email') {
+                this.askEmail(field);
+            } else if (role === 'phone') {
+                this.askPhone(field);
+            } else if (role === 'name') {
+                this.askText(field, own || t('ask_name'), 'text');
+            } else if (role === 'message') {
+                this.askText(field, own && own !== field.label ? own : t('how_can_help'), 'textarea');
+            } else if ((type === 'select' || type === 'radio') && (field.options || []).length) {
+                this.askChoice(field);
+            } else if (type === 'checkbox') {
+                this.askCheckbox(field);
+            } else if (type === 'email') {
+                this.askText(field, own || field.label, type, function (value) { return self.checkEmail(value); });
+            } else if (['number', 'date', 'tel', 'textarea'].indexOf(type) !== -1) {
+                this.askText(field, own || field.label, type);
+            } else {
+                this.askText(field, own || field.label, /address/i.test(field.label || '') ? 'textarea' : 'text');
+            }
+        },
+
+        // Ask in the chat. After a reload the question may still be the last message.
+        ask: function (text) {
+            var last = this.state.history[this.state.history.length - 1];
+            if (this.restoring && last && last.role !== 'user' && last.content === text) return;
+            this.addBotMessage(text);
+        },
+
+        // --- Text answers ---
+        askText: function (field, question, inputType, check) {
+            var self = this;
+            var role = roleOf(field);
+            this.ask(question);
+
+            var $input = inputType === 'textarea' ? $('<textarea rows="2" maxlength="2000"></textarea>') : $('<input maxlength="200">').attr('type', inputType);
+            if (inputType === 'number') $input.attr('step', 'any');
+            if (role === 'name' || role === 'email') $input.attr('autocomplete', role);
+            $input.attr({
+                placeholder: field.placeholder || (role && t('ph_' + role)) || '',
+                'aria-label': field.label || question
+            }).val(this.answerTo(field));
+
+            this.showForm($input, t('next'), function (value) {
+                if (!value) {
+                    if (self.canSkip(field)) self.skipQuestion(field);
+                    else self.showInputError(t('required'));
+                    return;
+                }
+                var problem = role === 'name' && value.length < 2 ? t('invalid_name') : '';
+                if (problem) {
+                    self.showInputError(problem);
+                    return;
+                }
+                if (check && !check(value)) return;
+                self.addUserMessage(value);
+                self.saveAnswer(field, value);
+                if (role !== 'email') self.questionDone();
+                else self.verifyContact(field, 'email');
+            });
+            this.addSkipLink(field);
+        },
+
+        checkEmail: function (value) {
+            if (this.patterns.email.test(value)) return true;
+            this.showInputError(t('invalid_email'));
+            return false;
+        },
+
+        askEmail: function (field) {
+            var self = this;
+            this.askText(field, field.bot_message || t('ask_email'), 'email', function (value) {
+                if (!self.checkEmail(value)) return false;
+                if (value !== self.state.leadData.email) self.state.emailVerified = false;
+                return true;
+            });
+        },
+
+        // --- Phone: country, number, then how to receive the code ---
+        askPhone: function (field) {
+            var self = this;
+            var data = this.state.leadData;
+            var last = this.state.history[this.state.history.length - 1];
+            if (this.restoring && data.country_code && last && last.content === t('enter_phone')) {
+                this.askPhoneNumber(field);
+                return;
+            }
+            if (this.countries.length) {
+                this.askCountry(field);
+                return;
+            }
+            var generation = this.generation;
+            this.setInputArea();
+            this.showTyping();
+            $.getJSON(params.countryListUrl).then(function (res) {
+                var list = res && (res.data || res);
+                if (Array.isArray(list)) self.countries = list;
+            }).always(function () {
+                if (self.generation !== generation) return;
+                self.hideTyping();
+                if (self.countries.length) {
+                    self.askCountry(field);
+                } else {
+                    // No country list on this site: ask for the full number instead
+                    data.country_code = '';
+                    data.country_name = '';
+                    self.askPhoneNumber(field);
+                }
+            });
+        },
+
+        askCountry: function (field) {
+            var self = this;
+            var data = this.state.leadData;
+            this.ask(field.bot_message || t('select_country'));
+
+            var $select = $('<select autocomplete="off"></select>').attr('aria-label', t('select_country_option'))
+                .append($('<option value=""></option>').text(t('select_country_option')));
+            this.listCountries().forEach(function (country) {
+                // The owner gets the English name, whatever the visitor sees
+                $('<option></option>').val(country.code).attr('data-name', country.name).text(country.shown + ' (' + country.code + ')')
+                    .prop('selected', !!data.country_name && country.name === data.country_name).appendTo($select);
             });
 
-            var html = '<form class="authyo-unified-lead-form" id="authyo-unified-lead-form">' +
-                '<select id="authyo-unified-lead-input" required>' + options + '</select>' +
-                '<button type="submit" style="background-color:' + escAttr(color) + ';">' + this.escHtml(authyoUnifiedParams.i18n.next) + '</button>' +
-                '</form>';
-
-            this.setInputArea(html);
-            var self = this;
-
-            $('#authyo-unified-lead-form').on('submit', function (e) {
-                e.preventDefault();
-                var dialCode = $('#authyo-unified-lead-input').val();
-                var countryName = $('#authyo-unified-lead-input option:selected').data('name');
-                if (!dialCode) { self.showInputError(authyoUnifiedParams.i18n.please_select_country); return; }
-
-                self.state.leadData.country_code = dialCode;
-                self.state.leadData.country_name = countryName;
-                self.addUserMessage(countryName + ' (' + dialCode + ')');
+            this.showForm($select, t('next'), function (code) {
+                if (!code) {
+                    self.showInputError(t('please_select_country'));
+                    return;
+                }
+                data.country_code = code;
+                data.country_name = $select.find('option:selected').attr('data-name');
+                self.addUserMessage($select.find('option:selected').text());
                 self.askPhoneNumber(field);
             });
+            this.addSkipLink(field);
+        },
+
+        // Countries in the language of the page, the country of the site first.
+        listCountries: function () {
+            var lang = document.documentElement.lang || 'en';
+            var names = null;
+            if (!/^en/i.test(lang)) {
+                try { names = new Intl.DisplayNames([lang], { type: 'region' }); } catch (e) { /* older browser: English */ }
+            }
+            var list = this.countries.map(function (country) {
+                var shown = country.name;
+                try { if (names && country.iso) shown = names.of(country.iso); } catch (e) { /* unknown there */ }
+                return { name: country.name, shown: shown, iso: country.iso, code: country.countryCode || country.dial_code || '' };
+            });
+            if (names) list.sort(function (a, b) { return a.shown.localeCompare(b.shown, lang); });
+            var own = list.filter(function (country) { return country.iso && country.iso === params.siteCountry; });
+            return own.concat(list);
         },
 
         askPhoneNumber: function (field) {
-            this.addBotMessage(authyoUnifiedParams.i18n.enter_phone);
-            var willVerify = field.verify_otp !== false && !!authyoUnifiedParams.apiConfigured;
-            var btnLabel = willVerify ? authyoUnifiedParams.i18n.send_otp : authyoUnifiedParams.i18n.next;
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-
-            var html = '<form class="authyo-unified-lead-form" id="authyo-unified-lead-form">' +
-                '<input type="tel" id="authyo-unified-lead-input" placeholder="' + escAttr(field.placeholder || '') + '" inputmode="tel" required style="flex:1;">' +
-                '<button type="submit" style="background-color:' + escAttr(color) + ';">' + this.escHtml(btnLabel) + '</button>' +
-                '</form>';
-
-            this.setInputArea(html);
             var self = this;
+            var data = this.state.leadData;
+            var dialCode = data.country_code;
+            this.ask(dialCode ? t('enter_phone') : t('enter_full_phone'));
 
-            $('#authyo-unified-lead-form').on('submit', function (e) {
-                e.preventDefault();
-                var phone = $('#authyo-unified-lead-input').val().trim();
-                if (!Unified.patterns.phone.test(phone)) { self.showInputError(authyoUnifiedParams.i18n.invalid_phone); return; }
+            var $input = $('<input type="tel" inputmode="tel" maxlength="30">').attr({
+                placeholder: field.placeholder || t('ph_phone'),
+                'aria-label': field.label || t('ph_phone'),
+                autocomplete: dialCode ? 'tel-national' : 'tel'
+            }).val(data.phone || '');
 
-                self.state.leadData.phone = phone;
-                self.addUserMessage(phone);
-
-                if (!willVerify) {
-                    self.state.phoneVerified = true;
-                    self.state.leadFieldIndex++;
-                    self.processNextLeadField();
-                } else {
-                    self.askAuthWay(field);
+            this.showForm($input, t('next'), function (value) {
+                var phone = cleanPhone(value, dialCode);
+                if (!phone) {
+                    self.showInputError(dialCode ? t('invalid_phone') : t('enter_full_phone'));
+                    return;
                 }
+                self.addUserMessage(((dialCode || '') + ' ' + phone).trim()); // The full number, to check it
+                self.saveAnswer(field, phone);
+                var contact = (dialCode || '') + phone;
+                if (contact !== self.verifiedPhone) self.state.phoneVerified = false;
+                self.verifyContact(field, 'phone');
             });
+            this.addSkipLink(field);
+        },
+
+        // --- Codes (OTP) ---
+        verifyContact: function (field, type) {
+            if (field.verify_otp === false || !params.apiConfigured || this.state[type + 'Verified']) this.questionDone();
+            else if (type === 'email') this.sendCode('email');
+            else this.askAuthWay();
         },
 
         askAuthWay: function () {
-            this.addBotMessage(authyoUnifiedParams.i18n.choose_otp_method);
-            var html = '<div class="authyo-unified-method-btns">' +
-                '<button class="authyo-unified-method-btn" data-way="whatsapp" style="background:#25D366;">WhatsApp</button>' +
-                '<button class="authyo-unified-method-btn" data-way="sms" style="background:#0073aa;">SMS</button>' +
-                '<button class="authyo-unified-method-btn" data-way="voicecall" style="background:#4CAF50;">Voice Call</button>' +
-                '</div>';
-
-            this.setInputArea(html);
             var self = this;
-
-            $('.authyo-unified-method-btn').on('click', function () {
-                var way = $(this).data('way');
-                self.state.selectedAuthWay = way;
-                self.addUserMessage(way.charAt(0).toUpperCase() + way.slice(1));
-                self.sendPhoneOtp();
+            this.state.otp = null;
+            this.state.checking = 'phone';
+            this.ask(t('choose_otp_method'));
+            var $list = $('<div class="authyo-unified-option-btns"></div>');
+            [['whatsapp', 'WhatsApp'], ['sms', 'SMS'], ['voicecall', t('voice_call')]].forEach(function (way) {
+                button('authyo-unified-option-btn', way[1]).on('click', function () {
+                    self.state.authWay = way[0];
+                    self.addUserMessage(way[1]);
+                    self.sendCode('phone');
+                }).appendTo($list);
             });
+            this.setInputArea($list);
+            this.addInputLink(t('change_phone'), function () { self.nextQuestion(); });
         },
 
-        sendPhoneOtp: function () {
-            var phone = this.state.leadData.phone;
-            this.addBotMessage(authyoUnifiedParams.i18n.sending_otp_via + ' ' + this.state.selectedAuthWay.toUpperCase() + '...');
+        sendCode: function (type) {
+            var self = this;
+            var data = this.state.leadData;
+            var contact = this.contactOf(type);
+            var sent = this.state.sent;
+            if (!sent || sent.type !== type || sent.contact !== contact) sent = null;
+            if (!sent) this.state.otp = null;
+            this.state.checking = type;
+            this.saveSessionState();
+            this.stopResendTimer();
             this.setInputDisabled(true);
-            var self = this;
-            var url = authyoUnifiedParams.leadRestUrl + 'send-phone-otp';
-            var payload = { phone: phone, country_code: this.state.leadData.country_code, auth_way: this.state.selectedAuthWay };
+            this.showTyping();
 
-            $.ajax({
-                url: url,
-                method: 'POST',
-                data: payload,
-                success: function (res) {
-                    self.setInputDisabled(false);
-                    if (res.success) {
-                        self.addBotMessage(authyoUnifiedParams.i18n.otp_sent_phone);
-                        var maskId = res.maskId || (res.data && res.data.maskId) || null;
-                        if (maskId) self.state.leadData.phoneMaskId = maskId;
-                        self.askOtp('phone');
-                    } else {
-                        var errMsg = res.message || authyoUnifiedParams.i18n.otp_error;
-                        self.addBotMessage(errMsg);
-                        self.showRetryButton(function () { self.sendPhoneOtp(); });
+            var request = type === 'email' ? { email: data.email } :
+                { phone: data.phone, country_code: data.country_code, auth_way: this.state.authWay };
+            this.post(params.leadRestUrl + 'send-' + type + '-otp', request, function (res) {
+                self.hideTyping();
+                self.setInputDisabled(false);
+                if (!res.success) {
+                    self.addBotMessage(res.message || t('otp_error'));
+                    if (!sent) {
+                        self.offerRetry(type);
+                        return;
                     }
-                },
-                error: function (xhr) {
-                    self.setInputDisabled(false);
-                    var errMsg = (xhr.responseJSON && xhr.responseJSON.message) || authyoUnifiedParams.i18n.otp_error;
-                    self.addBotMessage(errMsg);
-                    self.showRetryButton(function () { self.sendPhoneOtp(); });
+                    // The code from before can still arrive and be entered
+                    self.addBotMessage(t('first_code_works'));
+                    self.state.authWay = sent.way;
+                    self.state.otp = { type: type, resendAt: Date.now() };
+                    self.state.checking = '';
+                    self.askOtp();
+                    return;
                 }
+                self.state.sent = { type: type, contact: contact, way: self.state.authWay };
+                data[type + 'MaskId'] = res.maskId || (res.data && res.data.maskId) || '';
+                self.state.otp = { type: type, resendAt: Date.now() + RESEND_WAIT };
+                self.state.checking = '';
+                self.addBotMessage(self.codeSentText(type));
+                self.askOtp();
             });
         },
 
-        // --- Lead Field: Message ---
-        askMessage: function (field) {
-            this.addBotMessage(field.bot_message || authyoUnifiedParams.i18n.how_can_help);
-            this.showLeadInput(field, 'textarea', function (val) {
-                Unified.addUserMessage(val);
-                Unified.state.leadData.message = val;
-                if (field.name) Unified.state.leadData[field.name] = val;
-                Unified.state.leadFieldIndex++;
-                Unified.processNextLeadField();
+        codeSentText: function (type) {
+            var data = this.state.leadData;
+            return type === 'email' ? t('code_sent_email', { contact: maskContact(data.email || '') }) :
+                t('code_sent_phone', { contact: maskContact(data.phone || ''), method: { whatsapp: 'WhatsApp', sms: 'SMS' }[this.state.authWay] || t('voice_call') });
+        },
+
+        contactOf: function (type) {
+            var data = this.state.leadData;
+            return type === 'email' ? data.email || '' : (data.country_code || '') + (data.phone || '');
+        },
+
+        offerRetry: function (type) {
+            var self = this;
+            this.setInputArea(this.primaryButton(t('retry'), function () { self.sendCode(type); }));
+            this.addCodeLinks(type);
+            this.addUnverifiedLink();
+        },
+
+        // Only where the owner does not require a code
+        addUnverifiedLink: function () {
+            var self = this;
+            if (params.requireOtp || $('#authyo-unified-unverified').length) return;
+            this.addInputLink(t('continue_unverified'), function () {
+                self.stopResendTimer();
+                self.addUserMessage(t('continue_unverified'));
+                self.questionDone();
+            }).attr('id', 'authyo-unified-unverified');
+        },
+
+        // Ways out for a visitor whose code does not arrive.
+        addCodeLinks: function (type) {
+            var self = this;
+            if (type === 'phone') {
+                this.addInputLink(t('try_another_method'), function () { self.stopResendTimer(); self.askAuthWay(); });
+            }
+            this.addInputLink(t('change_' + type), function () {
+                self.stopResendTimer();
+                self.state.otp = null;
+                self.nextQuestion(); // Still on this question, so it is asked again
             });
         },
 
-        // --- Lead Field: Generic ---
-        askGenericField: function (field, inputType) {
-            this.addBotMessage(field.bot_message || field.label);
-            this.showLeadInput(field, inputType, function (val) {
-                Unified.addUserMessage(val);
-                if (!Unified.state.leadData.meta) Unified.state.leadData.meta = {};
-                Unified.state.leadData.meta[field.label] = val;
-                // Also store by field name for CF7/WPForms native submission
-                if (field.name) Unified.state.leadData[field.name] = val;
-                Unified.state.leadFieldIndex++;
-                Unified.processNextLeadField();
+        // The code box. It stays open after a wrong code.
+        askOtp: function () {
+            var self = this;
+            var type = this.state.otp.type;
+            var $input = $('<input type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">').attr('aria-label', t('otp_code'))
+                .on('input', function () {
+                    // A pasted code can have spaces, such as "123 456"
+                    var digits = this.value.replace(/\D/g, '').slice(0, 6);
+                    if (this.value !== digits) this.value = digits;
+                });
+
+            this.showForm($input, t('verify'), function (code) {
+                if (!self.patterns.otp.test(code)) {
+                    self.showInputError(t('invalid_otp'));
+                    return;
+                }
+                self.addUserMessage('\u2022\u2022\u2022\u2022\u2022\u2022'); // The code itself is not shown or saved
+                self.verifyCode(type, code);
+            });
+            this.addInputLink('', function () { self.sendCode(type); }).attr('id', 'authyo-unified-resend-btn');
+            this.startResendTimer();
+            this.addCodeLinks(type);
+        },
+
+        // "Send a new code (42s)", usable when the time is up.
+        startResendTimer: function () {
+            var self = this;
+            var resendAt = this.state.otp.resendAt;
+            this.stopResendTimer();
+            function update() {
+                var seconds = Math.ceil((resendAt - Date.now()) / 1000);
+                $('#authyo-unified-resend-btn').prop('disabled', seconds > 0)
+                    .text(t('resend_otp') + (seconds > 0 ? ' (' + seconds + 's)' : ''));
+                if (seconds > 0) return;
+                self.stopResendTimer();
+                self.addUnverifiedLink(); // The code did not come in time
+            }
+            this.resendTimer = setInterval(update, 1000);
+            update();
+        },
+
+        stopResendTimer: function () {
+            clearInterval(this.resendTimer);
+        },
+
+        verifyCode: function (type, code) {
+            var self = this;
+            var data = this.state.leadData;
+            var request = { otp: code, maskId: data[type + 'MaskId'] || '' };
+            if (type === 'email') {
+                request.email = data.email;
+            } else {
+                request.phone = data.phone;
+                request.country_code = data.country_code;
+                request.auth_way = this.state.authWay;
+            }
+            this.stopResendTimer();
+            this.setInputDisabled(true);
+            this.showTyping();
+            this.post(params.leadRestUrl + 'verify-' + type + '-otp', request, function (res) {
+                self.hideTyping();
+                if (!res.success) {
+                    self.addBotMessage(res.message || t('otp_incorrect'));
+                    self.askOtp();
+                    return;
+                }
+                self.state[type + 'Verified'] = true;
+                self.state.sent = null; // Used, it does not work a second time
+                if (type === 'phone') self.verifiedPhone = (data.country_code || '') + data.phone;
+                self.addBotMessage(t(type + '_verified'));
+                self.questionDone();
             });
         },
 
-        // --- Lead Field: Select (dropdown rendered as buttons) ---
-        askSelect: function (field) {
-            this.addBotMessage(field.bot_message || field.label);
+        // --- Choices ---
+        askChoice: function (field) {
+            var self = this;
+            var options = field.options;
+            this.ask(field.bot_message || field.label);
+
+            function choose(value) {
+                self.addUserMessage(value);
+                self.saveAnswer(field, value);
+                self.questionDone();
+            }
+
+            if (options.length > 8) {
+                // A long list of buttons would fill the whole chat
+                var $select = $('<select></select>').attr('aria-label', field.label).append($('<option value=""></option>').text(t('choose_option')));
+                options.forEach(function (option) { $('<option></option>').val(option).text(option).appendTo($select); });
+                this.showForm($select, t('next'), function (value) {
+                    if (value) choose(value);
+                    else self.showInputError(t('choose_one'));
+                });
+            } else {
+                var $list = $('<div class="authyo-unified-option-btns" role="group"></div>').attr('aria-label', field.label);
+                options.forEach(function (option) {
+                    button('authyo-unified-option-btn', option).on('click', function () { choose(option); }).appendTo($list);
+                });
+                this.setInputArea($list);
+            }
+            this.addSkipLink(field);
+        },
+
+        askCheckbox: function (field) {
+            var self = this;
             var options = field.options || [];
-            if (options.length === 0) {
-                this.askGenericField(field, 'text');
+            var $list = $('<div class="authyo-unified-option-btns" role="group"></div>').attr('aria-label', field.label);
+            this.ask(field.bot_message || field.label);
+
+            if (!options.length) {
+                // One box, such as "I agree to the terms": Yes or No
+                ['yes', 'no'].forEach(function (value) {
+                    button('authyo-unified-option-btn', t(value)).on('click', function () {
+                        if (value === 'no' && field.required) {
+                            self.showInputError(t('must_accept'));
+                            return;
+                        }
+                        self.addUserMessage(t(value));
+                        self.saveAnswer(field, value);
+                        self.questionDone();
+                    }).appendTo($list);
+                });
+                this.setInputArea($list);
                 return;
             }
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var html = '<div class="authyo-unified-option-btns">';
-            options.forEach(function (opt) {
-                html += '<button class="authyo-unified-option-btn" data-value="' + escAttr(opt) + '" style="border-color:' + escAttr(color) + ';color:' + escAttr(color) + ';">' + Unified.escHtml(opt) + '</button>';
+
+            options.forEach(function (option) {
+                button('authyo-unified-option-btn', option).attr('aria-pressed', 'false').on('click', function () {
+                    $(this).attr('aria-pressed', $(this).attr('aria-pressed') === 'true' ? 'false' : 'true');
+                }).appendTo($list);
             });
-            html += '</div>';
-            this.setInputArea(html);
-            $('.authyo-unified-option-btn').on('click', function () {
-                var val = $(this).data('value');
-                Unified.addUserMessage(val);
-                if (!Unified.state.leadData.meta) Unified.state.leadData.meta = {};
-                Unified.state.leadData.meta[field.label || field.name] = val;
-                // Also store by field name for CF7/WPForms submission
-                Unified.state.leadData[field.name] = val;
-                Unified.state.leadFieldIndex++;
-                Unified.processNextLeadField();
+            this.setInputArea($list, this.primaryButton(t('next'), function () {
+                var chosen = $list.find('[aria-pressed="true"]').map(function () { return $(this).text(); }).get().join(', ');
+                if (!chosen) {
+                    if (field.required) self.showInputError(t('choose_one'));
+                    else self.skipQuestion(field);
+                    return;
+                }
+                self.addUserMessage(chosen);
+                self.saveAnswer(field, chosen);
+                self.questionDone();
+            }));
+        },
+
+        // --- Summary and sending ---
+        showReview: function () {
+            var self = this;
+            this.saveSessionState();
+            this.ask(t('check_details'));
+            var $rows = $('<div class="authyo-unified-review" role="group" tabindex="-1"></div>').attr('aria-label', t('check_details'));
+            this.fields.forEach(function (field, index) {
+                var label = field.label || field.name;
+                $('<div class="authyo-unified-review-row"></div>').append(
+                    $('<span class="authyo-unified-review-label"></span>').text(label),
+                    $('<span class="authyo-unified-review-value"></span>').text(self.shownAnswer(field)),
+                    button('authyo-unified-link-btn', t('edit')).attr('aria-label', t('edit') + ': ' + label).on('click', function () {
+                        self.askAgain(index, 'review');
+                    })
+                ).appendTo($rows);
             });
+            this.setInputArea($rows, this.primaryButton(t('send'), function () { self.submitLead(); }));
         },
 
-        // --- Lead Field: Radio (rendered as buttons, same as select) ---
-        askRadio: function (field) {
-            this.askSelect(field); // Same UI as select
+        shownAnswer: function (field) {
+            var answer = this.answerTo(field);
+            if (field.type === 'checkbox' && !(field.options || []).length && answer) return t(answer);
+            return answer || '-';
         },
 
-        // --- Lead Field: Checkbox ---
-        askCheckbox: function (field) {
-            this.addBotMessage(field.bot_message || field.label);
-            var options = field.options || [];
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-
-            if (options.length === 0) {
-                // Single checkbox (e.g., "I agree to terms")
-                var html = '<div class="authyo-unified-option-btns">';
-                html += '<button class="authyo-unified-option-btn" data-value="yes" style="border-color:' + escAttr(color) + ';color:' + escAttr(color) + ';">' + Unified.escHtml(authyoUnifiedParams.i18n.yes_contact || 'Yes') + '</button>';
-                html += '<button class="authyo-unified-option-btn" data-value="no" style="border-color:#adb5bd;color:#6c757d;">' + Unified.escHtml(authyoUnifiedParams.i18n.no_thanks || 'No') + '</button>';
-                html += '</div>';
-                this.setInputArea(html);
-            } else {
-                // Multi-checkbox: show as multi-select buttons
-                var html = '<div class="authyo-unified-option-btns authyo-multi-select">';
-                options.forEach(function (opt) {
-                    html += '<button class="authyo-unified-option-btn authyo-toggle-btn" data-value="' + escAttr(opt) + '" style="border-color:' + escAttr(color) + ';">' + Unified.escHtml(opt) + '</button>';
-                });
-                html += '</div>';
-                html += '<button class="authyo-unified-option-done" style="background-color:' + escAttr(color) + ';color:#fff;border:none;padding:8px 20px;border-radius:12px;margin-top:8px;cursor:pointer;">' + Unified.escHtml(authyoUnifiedParams.i18n.next || 'Next') + '</button>';
-                this.setInputArea(html);
-
-                // Toggle selection on click
-                $('.authyo-toggle-btn').on('click', function () {
-                    $(this).toggleClass('authyo-selected');
-                    if ($(this).hasClass('authyo-selected')) {
-                        $(this).css({ 'background-color': color, 'color': '#fff' });
-                    } else {
-                        $(this).css({ 'background-color': '', 'color': color });
-                    }
-                });
-            }
-
-            // Handle submission
-            if (options.length === 0) {
-                $('.authyo-unified-option-btn').on('click', function () {
-                    var val = $(this).data('value');
-                    Unified.addUserMessage(val);
-                    if (!Unified.state.leadData.meta) Unified.state.leadData.meta = {};
-                    Unified.state.leadData.meta[field.label || field.name] = val;
-                    Unified.state.leadData[field.name] = val;
-                    Unified.state.leadFieldIndex++;
-                    Unified.processNextLeadField();
-                });
-            } else {
-                $('.authyo-unified-option-done').on('click', function () {
-                    var selected = [];
-                    $('.authyo-toggle-btn.authyo-selected').each(function () {
-                        selected.push($(this).data('value'));
-                    });
-                    var val = selected.join(', ') || 'None';
-                    Unified.addUserMessage(val);
-                    if (!Unified.state.leadData.meta) Unified.state.leadData.meta = {};
-                    Unified.state.leadData.meta[field.label || field.name] = val;
-                    Unified.state.leadData[field.name] = val;
-                    Unified.state.leadFieldIndex++;
-                    Unified.processNextLeadField();
-                });
-            }
-        },
-
-        // --- Submit Lead ---
         submitLead: function () {
-            this.addBotMessage(authyoUnifiedParams.i18n.submitting);
+            if (this.isSubmitting) return;
+            var self = this;
+            this.isSubmitting = true;
             this.setInputDisabled(true);
+            this.showTyping();
 
-            var data = $.extend(true, {}, this.state.leadData); // deep copy to avoid mutation
-            // Attach the question context
+            var data = $.extend(true, {}, this.state.leadData);
             if (this.state.leadContext) {
-                if (!data.meta) data.meta = {};
-                data.meta['AI Question'] = this.state.leadContext;
+                data.meta = $.extend({ 'AI Question': this.state.leadContext }, data.meta);
                 data._ai_question = this.state.leadContext;
             }
             data.authyo_chatlead_hp = '';
-            data._email_verified = this.state.emailVerified ? 1 : 0;
-            data._phone_verified = this.state.phoneVerified ? 1 : 0;
+            data.authyo_session_id = this.getSessionId();
 
-            // Determine submission endpoint based on form source
-            var formSource = authyoUnifiedParams.formSource || 'builtin';
-            var submitUrl = (formSource !== 'builtin')
-                ? authyoUnifiedParams.restUrl + 'submit-external-form'
-                : authyoUnifiedParams.leadRestUrl + 'submit-lead';
+            var url = this.externalForm ? params.restUrl + 'submit-external-form' : params.leadRestUrl + 'submit-lead';
+            this.post(url, data, function (res) {
+                self.isSubmitting = false;
+                self.hideTyping();
+                self.setInputDisabled(false);
+                if (res.success) self.leadSent();
+                else self.leadRefused(res);
+            });
+        },
 
+        leadSent: function () {
+            // The answers are with the owner now: they do not stay in this browser
+            this.state.history.forEach(function (msg) {
+                if (!msg.form) return;
+                msg.form = 2;
+                if (msg.role === 'user') msg.content = '\u2022\u2022\u2022\u2022';
+            });
+            this.addBotMessage(this.successMessage || t('lead_success'));
+            this.setRobotAnimation('celebrating', 1500);
+            // This lead is done: forget it, so the next one starts clean
+            $.extend(this.state, {
+                leadData: {}, leadFieldIndex: 0, returnAfter: null, leadContext: '',
+                emailVerified: false, phoneVerified: false, leadSent: true
+            });
+            this.showIdleInput();
+            this.saveSessionState();
+            this.focusInput();
+        },
+
+        leadRefused: function (res) {
             var self = this;
-            $.ajax({
-                url: submitUrl,
-                method: 'POST',
-                data: data,
-                success: function (res) {
-                    self.setInputDisabled(false);
-                    if (res.success) {
-                        var msg = self.state.successMessage || authyoUnifiedParams.i18n.lead_success;
-                        self.addBotMessage(msg);
-
-                        // Robot celebration animation (auto-reverts to idle after 1.5s)
-                        self.setRobotAnimation('celebrating', 1500);
-
-                        // Return to AI mode
-                        self.state.mode = 'ai';
-                        self.state.leadContext = '';
-                        self.showAIInput();
-                        self.showQuickActions();
-
-                        var name = self.state.leadData.name || '';
-                        if (name) {
-                            setTimeout(function () {
-                                self.addBotMessage(authyoUnifiedParams.i18n.anything_else.replace('{name}', name));
-                            }, 1500);
-                        }
-                    } else {
-                        self.addBotMessage(authyoUnifiedParams.i18n.error);
-                        self.showRetryButton(function () { self.submitLead(); });
-                    }
-                    self.saveSessionState();
-                },
-                error: function () {
-                    self.setInputDisabled(false);
-                    self.addBotMessage(authyoUnifiedParams.i18n.error);
-                    self.showRetryButton(function () { self.submitLead(); });
-                }
-            });
+            this.addBotMessage(res.message || t('error'));
+            var contact = res.code === 'invalid_email' ? 'email' : res.code === 'invalid_phone' ? 'phone' :
+                res.code === 'otp_required' && res.data ? res.data.contact : '';
+            if (contact && this.askContactAgain(contact)) return;
+            if (contact) {
+                // The owner changed the form meanwhile: ask the new questions, with the answers so far
+                this.formRequest = null;
+                this.fields = [];
+                this.state.leadFieldIndex = 0;
+                this.withForm(function () { self.nextQuestion(); });
+                return;
+            }
+            if (res.code === 'missing_data') {
+                // Everything was skipped: start the form again
+                this.state.leadFieldIndex = 0;
+                this.nextQuestion();
+                return;
+            }
+            this.setInputArea(this.primaryButton(t('retry'), function () { self.submitLead(); }));
         },
 
-        // ===== Input Helpers =====
-        showLeadInput: function (field, inputType, callback) {
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var tag = inputType === 'textarea' ? 'textarea' : 'input';
-            var typeAttr = inputType === 'textarea' ? '' : ' type="' + escAttr(inputType) + '"';
-            var extra = inputType === 'textarea' ? ' rows="2"' : '';
-            if (inputType === 'email') extra += ' inputmode="email"';
-
-            var html = '<form class="authyo-unified-lead-form" id="authyo-unified-lead-form">' +
-                '<' + tag + typeAttr + ' id="authyo-unified-lead-input" placeholder="' + escAttr(field.placeholder || '') + '"' +
-                (field.required ? ' required' : '') + extra + ' style="flex:1;"></' + tag + '>' +
-                '<button type="submit" style="background-color:' + escAttr(color) + ';">' + this.escHtml(authyoUnifiedParams.i18n.send) + '</button>' +
-                '</form>';
-
-            this.setInputArea(html);
-
-            $('#authyo-unified-lead-form').on('submit', function (e) {
-                e.preventDefault();
-                var val = $('#authyo-unified-lead-input').val().trim();
-                if (!val && field.required) {
-                    Unified.showInputError(authyoUnifiedParams.i18n.required);
-                    return;
-                }
-                callback(val);
-            });
-            setTimeout(function () { $('#authyo-unified-lead-input').focus(); }, 100);
-        },
-
+        // ===== Input area =====
         showAIInput: function () {
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var html = '<form class="authyo-unified-input-form" id="authyo-unified-input-form">' +
-                '<textarea id="authyo-unified-input" placeholder="' + escAttr(authyoUnifiedParams.placeholder) + '" rows="1" maxlength="2000"></textarea>' +
-                '<button type="submit" class="authyo-unified-send-btn" style="background-color:' + escAttr(color) + ';">' +
-                '<svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>' +
-                '</button></form>' +
-                '<div class="authyo-unified-char-counter" id="authyo-unified-char-counter"><span id="authyo-char-count">0</span> / 2000</div>';
-
-            this.setInputArea(html);
-
             var self = this;
-            $('#authyo-unified-input-form').off('submit').on('submit', function (e) {
-                e.preventDefault();
-                self.sendAIMessage();
-            });
-            $('#authyo-unified-input').off('input keydown').on('input', function () {
+            var $counter = $('<div class="authyo-unified-char-counter" id="authyo-unified-char-counter"></div>').hide();
+            var $input = $('<textarea id="authyo-unified-input" rows="1"></textarea>').attr({
+                placeholder: params.placeholder,
+                'aria-label': t('message'),
+                maxlength: MAX_MESSAGE
+            }).on('input', function () {
+                var before = this.offsetHeight;
                 this.style.height = 'auto';
-                this.style.height = Math.min(this.scrollHeight, 100) + 'px';
-                // Update char counter
-                var len = this.value.length;
-                $('#authyo-char-count').text(len);
-                var $counter = $('#authyo-unified-char-counter');
-                if (len > 1800) $counter.addClass('authyo-char-warn');
-                else $counter.removeClass('authyo-char-warn');
+                this.style.height = Math.min(this.scrollHeight + 2, 100) + 'px';
+                if (this.offsetHeight !== before) self.scrollToBottom(); // The box covers the end of the chat
+                // Shown only near the end, when it matters
+                $counter.text(this.value.length + ' / ' + MAX_MESSAGE).toggle(this.value.length > MAX_MESSAGE * 0.8);
             }).on('keydown', function (e) {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                // isComposing: Enter chooses a word while typing Japanese or Chinese
+                if (e.key === 'Enter' && !e.shiftKey && !e.originalEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
                     self.sendAIMessage();
                 }
             });
+            var $form = $('<form class="authyo-unified-input-form" id="authyo-unified-input-form"></form>').append(
+                $input,
+                $('<button type="submit" class="authyo-unified-send-btn"></button>').attr({ 'aria-label': t('send'), title: t('send') }).html(ICONS.send)
+            ).on('submit', function (e) {
+                e.preventDefault();
+                self.sendAIMessage();
+            });
+            this.setInputArea($form, $counter);
         },
 
-        setInputArea: function (html) {
-            $('#authyo-unified-input-area').html(html);
+        // One question of the contact form. submit(value) gets the trimmed answer.
+        showForm: function ($input, buttonText, submit) {
+            var self = this;
+            var $form = $('<form class="authyo-unified-lead-form" id="authyo-unified-lead-form" novalidate></form>').append(
+                $input.attr('id', 'authyo-unified-lead-input'),
+                $('<button type="submit" class="authyo-unified-primary-btn"></button>').text(buttonText)
+            ).on('submit', function (e) {
+                e.preventDefault();
+                if ($input.prop('disabled')) return;
+                if ($input[0].validity && $input[0].validity.badInput) {
+                    self.showInputError($input[0].validationMessage);
+                    return;
+                }
+                submit(($input.val() || '').trim());
+            });
+            var draft = this.leadDraft; // Typed before another tab was shown
+            this.leadDraft = null;
+            if (draft && draft.label === $input.attr('aria-label')) $input.val(draft.text);
+            this.setInputArea($form);
         },
 
-        showRetryButton: function (callback) {
-            var color = authyoUnifiedParams.themeColor || '#0073aa';
-            var html = '<div class="authyo-unified-retry-wrap">' +
-                '<button class="authyo-unified-retry-btn" style="background-color:' + escAttr(color) + ';">' + this.escHtml(authyoUnifiedParams.i18n.retry) + '</button></div>';
-            this.setInputArea(html);
-            $('#authyo-unified-input-area .authyo-unified-retry-btn').off('click').on('click', callback);
+        primaryButton: function (text, onClick) {
+            return button('authyo-unified-primary-btn authyo-unified-wide-btn', text).on('click', onClick);
         },
 
-        showInputError: function (msg) {
-            $('.authyo-unified-input-error').remove();
-            $('#authyo-unified-input-area').append('<div class="authyo-unified-input-error">' + this.escHtml(msg) + '</div>');
-            setTimeout(function () { $('.authyo-unified-input-error').fadeOut(function () { $(this).remove(); }); }, 4000);
-        },
-
-        showQuickActions: function () {
-            $('#authyo-unified-quick-actions').show();
-        },
-
-        hideQuickActions: function () {
-            $('#authyo-unified-quick-actions').hide();
-        },
-
-        // ===== Message Helpers =====
-        addUserMessage: function (text) {
-            this.state.history.push({ role: 'user', content: text });
-            var $msg = this.appendMessageWithStatus(text, 'user');
-            this._lastUserMsg = $msg;
+        // Replace everything under the messages.
+        setInputArea: function () {
+            var $area = $('#authyo-unified-input-area').empty();
+            var state = this.state;
+            if (arguments.length && state.mode === 'lead_capture') {
+                var $top = $('<div class="authyo-unified-form-top"></div>').appendTo($area);
+                if (state.returnAfter === null && state.leadFieldIndex < this.fields.length && this.fields.length > 1) {
+                    $('<div class="authyo-unified-progress"></div>').text(t('progress', { current: state.leadFieldIndex + 1, total: this.fields.length })).appendTo($top);
+                }
+                if (params.chatMode === 'unified') {
+                    button('authyo-unified-link-btn authyo-unified-back', t('back_to_chat')).on('click', this.backToChat.bind(this)).appendTo($top);
+                }
+            }
+            $area.append.apply($area, arguments).toggle(arguments.length > 0);
+            if (arguments.length) this.restoring = false;
             this.saveSessionState();
+            this.scrollToBottom();
+            // The button that was used is gone: keyboards and screen readers go on at the new question
+            if (arguments.length && !this.starting) this.focusInput();
+        },
+
+        // Small text button under the current input.
+        addInputLink: function (text, onClick) {
+            var $row = $('#authyo-unified-input-area .authyo-unified-link-row');
+            if (!$row.length) $row = $('<div class="authyo-unified-link-row"></div>').appendTo('#authyo-unified-input-area');
+            var $link = button('authyo-unified-link-btn', text).on('click', onClick).appendTo($row);
+            this.scrollToBottom();
+            return $link;
+        },
+
+        // Where a code is required, the visitor has to verify the email or the phone, but not both.
+        canSkip: function (field) {
+            if (field.required) return false;
+            var role = roleOf(field);
+            if (!params.requireOtp || (role !== 'email' && role !== 'phone') || field.verify_otp === false) return true;
+            var other = role === 'email' ? 'phone' : 'email';
+            return this.state[other + 'Verified'] || (this.state.returnAfter === null &&
+                this.fields.slice(this.state.leadFieldIndex + 1).some(function (next) {
+                    return roleOf(next) === other && next.verify_otp !== false;
+                }));
+        },
+
+        addSkipLink: function (field) {
+            var self = this;
+            if (this.canSkip(field)) this.addInputLink(t('skip'), function () { self.skipQuestion(field); });
+        },
+
+        showInputError: function (text) {
+            var $area = $('#authyo-unified-input-area');
+            var $error = $area.find('.authyo-unified-input-error');
+            if (!$error.length) $error = $('<div class="authyo-unified-input-error" id="authyo-unified-input-error" role="alert"></div>').appendTo($area);
+            $error.text(text);
+            $area.find('input, textarea, select').first().attr({ 'aria-invalid': 'true', 'aria-describedby': 'authyo-unified-input-error' })
+                .trigger('focus').one('input change', function () {
+                    $(this).removeAttr('aria-invalid aria-describedby');
+                    $error.remove();
+                });
+            this.scrollToBottom();
+        },
+
+        showQuickActions: function (show) {
+            var $bar = $('#authyo-unified-quick-actions');
+            $bar.toggle(show && $bar.children().length > 0).find('button').prop('disabled', false);
+            if (show) this.scrollToBottom(); // The bar takes space from the messages
+        },
+
+        setInputDisabled: function (disabled) {
+            $('#authyo-unified-input-area').find('input, textarea, select, button').prop('disabled', disabled);
+            $('#authyo-unified-quick-actions [data-question]').prop('disabled', disabled); // "Contact Us" always works
+        },
+
+        focusInput: function () {
+            if (this.quiet) return;
+            setTimeout(function () {
+                if (!Chat.chatOpen || $('#authyo-unified-confirm').length) return;
+                var $box = $('#authyo-unified-input, #authyo-unified-lead-input');
+                if (!$box.length) $box = $('#authyo-unified-input-area').find('.authyo-unified-review, .authyo-unified-option-btn, .authyo-unified-primary-btn');
+                $box.first().trigger('focus');
+            }, 100);
+        },
+
+        // ===== Messages =====
+        addUserMessage: function (text) {
+            this.addMessage('user', text);
         },
 
         addBotMessage: function (text) {
-            this.state.history.push({ role: 'assistant', content: text });
-            this.appendMessage(text, 'bot');
-            // Mark previous user message as delivered
-            if (this._lastUserMsg) {
-                this.markDelivered(this._lastUserMsg);
-                this._lastUserMsg = null;
-            }
-            // Robot talking animation (auto-reverts to idle after 800ms)
+            if (!text) return; // For example an empty welcome text in the settings
+            this.addMessage('assistant', text);
             this.setRobotAnimation('talking', 800);
-            // Play notification sound if chat is open
-            if (this.state.chatOpen) {
+            if (this.chatOpen) {
                 this.playNotificationSound();
             } else {
-                // Increment unread badge when chat is closed
-                this.state.unreadCount = (this.state.unreadCount || 0) + 1;
-                this.updateUnreadBadge();
+                this.unread++;
+                this.showUnread();
             }
+        },
+
+        addMessage: function (role, text) {
+            var msg = { role: role, content: text, time: Date.now() };
+            if (this.state.mode === 'lead_capture') msg.form = 1;
+            this.state.history.push(msg);
+            this.appendMessage(msg);
+            this.scrollToBottom();
             this.saveSessionState();
         },
 
-        // ===== Unread Badge =====
-        updateUnreadBadge: function () {
-            var count = this.state.unreadCount || 0;
-            var $badge = $('#authyo-unified-unread-badge');
-            if (count > 0) {
-                if (!$badge.length) {
-                    $badge = $('<span id="authyo-unified-unread-badge" class="authyo-unified-unread-badge"></span>');
-                    $('#authyo-unified-launcher').append($badge);
-                }
-                $badge.text(count > 9 ? '9+' : count).show();
-            } else if ($badge.length) {
-                $badge.hide();
+        appendMessage: function (msg) {
+            var sender = msg.role === 'user' ? 'user' : 'bot';
+            var $row = $('<div class="authyo-unified-msg-row"></div>').addClass(sender);
+            if (sender === 'bot') $row.append('<div class="authyo-unified-msg-avatar">' + this.getRobotMiniSVG() + '</div>');
+            var $bubble = $('<div class="authyo-unified-msg-bubble" dir="auto"></div>').addClass(sender).html(window.authyoFormatMessage(msg.content));
+            $('<span class="authyo-unified-hidden"></span>').text(t(sender === 'user' ? 'you_said' : 'bot_said') + ' ').prependTo($row);
+            if (msg.time) {
+                $('<span class="authyo-unified-msg-time"></span>').text(this.timeText(msg.time)).appendTo($bubble);
             }
+            $('#authyo-unified-messages').append($row.append($bubble));
         },
 
-        clearUnreadBadge: function () {
-            this.state.unreadCount = 0;
-            $('#authyo-unified-unread-badge').hide();
-        },
-
-        // ===== Timestamp helper =====
-        getTimeString: function () {
-            var now = new Date();
-            var h = now.getHours();
-            var m = now.getMinutes();
-            var ampm = h >= 12 ? 'PM' : 'AM';
-            h = h % 12 || 12;
-            return h + ':' + (m < 10 ? '0' : '') + m + ' ' + ampm;
-        },
-
-        appendMessage: function (text, sender, isHtml) {
-            var color = sender === 'user' ? ' style="background-color:' + escAttr(authyoUnifiedParams.themeColor || '#0073aa') + ';"' : '';
-            var content = isHtml ? text : this.formatMessage(text);
-            var timeStr = this.getTimeString();
-
-            // Bot messages get an avatar
-            var avatarHtml = '';
-            if (sender === 'bot') {
-                avatarHtml = '<div class="authyo-unified-msg-avatar">' + this.getRobotMiniSVG() + '</div>';
-            }
-
-            var msgHtml = avatarHtml +
-                '<div class="authyo-unified-msg-bubble ' + sender + '"' + color + '>' +
-                content +
-                '<span class="authyo-unified-msg-time">' + timeStr + '</span>' +
-                '</div>';
-
-            var $msg = $('<div class="authyo-unified-msg-row ' + sender + '">' + msgHtml + '</div>');
-            $('#authyo-unified-messages').append($msg);
-            this.scrollToBottom();
-            return $msg;
-        },
-
-        removeLastBotMessage: function () {
-            $('#authyo-unified-messages').children('.authyo-unified-msg-row.bot, .authyo-unified-msg.bot').last().remove();
-            if (this.state.history.length > 0 && this.state.history[this.state.history.length - 1].role === 'assistant') {
-                this.state.history.pop();
-            }
-        },
-
-        formatMessage: function (text) {
-            text = this.escHtml(text);
-            // Bold: **text** or __text__
-            text = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-            text = text.replace(/__(.*?)__/g, '<strong>$1</strong>');
-            // Italic: *text* or _text_
-            text = text.replace(/(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-            // Inline code: `code`
-            text = text.replace(/`([^`]+)`/g, '<code style="background:#f0f0f0;padding:1px 4px;border-radius:3px;font-size:12px;">$1</code>');
-            // Clickable URLs
-            text = text.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline;">$1</a>');
-            // Bullet lists: lines starting with - or *
-            text = text.replace(/^[\-\*]\s+(.+)$/gm, '<li style="margin-left:16px;list-style:disc;">$1</li>');
-            // Numbered lists: lines starting with 1. 2. etc
-            text = text.replace(/^\d+\.\s+(.+)$/gm, '<li style="margin-left:16px;list-style:decimal;">$1</li>');
-            // Line breaks
-            text = text.replace(/\n/g, '<br>');
-            return text;
+        timeText: function (time) {
+            return new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         },
 
         showTyping: function () {
-            var $t = $('<div class="authyo-unified-typing" id="authyo-unified-typing"><span></span><span></span><span></span></div>');
-            $('#authyo-unified-messages').append($t);
+            this.hideTyping();
+            $('<div class="authyo-unified-typing" id="authyo-unified-typing"><span></span><span></span><span></span></div>')
+                .append($('<div class="authyo-unified-hidden"></div>').text(t('writing'))).appendTo('#authyo-unified-messages');
             this.scrollToBottom();
-            // Robot enters thinking animation while waiting for AI
             this.setRobotAnimation('thinking', 0);
         },
 
         hideTyping: function () {
             $('#authyo-unified-typing').remove();
-            // Clear thinking animation (will be replaced by talking)
             this.setRobotAnimation('idle');
-        },
-
-        setInputDisabled: function (disabled) {
-            $('#authyo-unified-input-area').find('input, textarea, select, button').prop('disabled', disabled);
         },
 
         scrollToBottom: function () {
@@ -1601,423 +1872,250 @@
             if (el) el.scrollTop = el.scrollHeight;
         },
 
-        escHtml: function (str) {
-            var div = document.createElement('div');
-            div.textContent = str || '';
-            return div.innerHTML;
+        isAtEnd: function () {
+            var el = document.getElementById('authyo-unified-messages');
+            return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         },
 
-        // ===== FEATURE: Suggested Questions / Quick Replies =====
-        showSuggestedQuestions: function () {
-            var suggestions = authyoUnifiedParams.suggestedQuestions || [];
-            if (suggestions.length === 0) return;
+        showUnread: function () {
+            $('#authyo-unified-unread-badge').remove();
+            if (this.unread) {
+                $('<span id="authyo-unified-unread-badge" class="authyo-unified-unread-badge"></span>').text(this.unread > 9 ? '9+' : this.unread).appendTo('#authyo-unified-launcher');
+            }
+        },
 
+        // ===== Greeting beside the robot: once per visit, then it goes away by itself =====
+        initGreeting: function () {
             var self = this;
-            var $container = $('<div class="authyo-unified-suggestions"></div>');
-            suggestions.forEach(function (q) {
-                $container.append(
-                    '<button class="authyo-unified-suggest-btn">' + self.escHtml(q) + '</button>'
-                );
-            });
-            $('#authyo-unified-messages').append($container);
-            this.scrollToBottom();
+            if (!params.greeting || this.state.history.length) return;
+            try { if (sessionStorage.getItem('authyo_greeted')) return; } catch (e) { return; }
 
-            $container.find('.authyo-unified-suggest-btn').on('click', function () {
-                var question = $(this).text();
-                $container.remove();
-                $('#authyo-unified-input').val(question);
-                self.sendAIMessage();
-            });
+            setTimeout(function () {
+                if (self.chatOpen) return;
+                try { sessionStorage.setItem('authyo_greeted', '1'); } catch (e) { /* storage not available */ }
+                self.$widget.append($('<div class="authyo-unified-greeting"></div>').append(
+                    button('authyo-unified-greeting-text', params.greeting).on('click', function () { self.quiet = false; self.openChat(); }),
+                    button('authyo-unified-greeting-close').attr('aria-label', t('dismiss')).html(ICONS.close).on('click', function () { self.hideGreeting(); })
+                ));
+                setTimeout(function () { self.hideGreeting(); }, 12000);
+            }, 4000);
         },
 
-        // ===== FEATURE: Robot Interaction Animations =====
-        _robotAnimTimer: null,
-        _allRobotClasses: 'authyo-robot-thinking authyo-robot-talking authyo-robot-welcoming authyo-robot-celebrating authyo-robot-watching authyo-robot-nodding authyo-robot-waving authyo-robot-heartbeat authyo-robot-walking',
+        hideGreeting: function () {
+            $('.authyo-unified-greeting').remove();
+        },
 
-        /**
-         * Set the robot launcher animation state.
-         *
-         * @param {string} state - One of: 'thinking', 'talking', 'welcoming', 'celebrating', 'idle'
-         * @param {number} duration - Auto-revert to idle after this many ms (0 = manual clear)
-         */
-        setRobotAnimation: function (state, duration) {
-            var $launcher = $('#authyo-unified-launcher');
+        // ===== Robot movements =====
+        robotStates: 'authyo-robot-thinking authyo-robot-talking authyo-robot-welcoming authyo-robot-celebrating authyo-robot-watching authyo-robot-nodding authyo-robot-waving authyo-robot-heartbeat authyo-robot-walking',
+        ambientStates: [['watching', 2000], ['nodding', 1800], ['waving', 2000], ['heartbeat', 3600]],
+        ambientIndex: 0,
+
+        // duration 0: until the next change
+        setRobotAnimation: function (name, duration) {
             var self = this;
-
-            // Clear any pending auto-revert timer
-            if (this._robotAnimTimer) {
-                clearTimeout(this._robotAnimTimer);
-                this._robotAnimTimer = null;
-            }
-
-            // Pause ambient cycle during interaction animations
-            if (state && state !== 'idle') {
-                this._ambientPaused = true;
-            }
-
-            // Remove all animation state classes (interaction + ambient)
-            $launcher.removeClass(this._allRobotClasses);
-
-            // Apply new state (idle = just remove classes, back to default)
-            if (state && state !== 'idle') {
-                $launcher.addClass('authyo-robot-' + state);
-
-                // Auto-revert to idle after duration
-                if (duration && duration > 0) {
-                    this._robotAnimTimer = setTimeout(function () {
-                        $launcher.removeClass('authyo-robot-' + state);
-                        self._robotAnimTimer = null;
-                        // Resume ambient cycle
-                        self._ambientPaused = false;
-                    }, duration);
-                }
-            } else {
-                // Resuming idle — unpause ambient
-                this._ambientPaused = false;
-            }
+            if (this.still) return;
+            var $launcher = $('#authyo-unified-launcher').removeClass(this.robotStates);
+            clearTimeout(this.robotTimer);
+            this.robotState = name === 'idle' ? '' : name;
+            if (!this.robotState) return;
+            $launcher.addClass('authyo-robot-' + name);
+            if (duration) this.robotTimer = setTimeout(function () { self.setRobotAnimation('idle'); }, duration);
         },
 
-        // ===== FEATURE: Ambient Robot Animations (cycle while chat is open) =====
-        _ambientTimer: null,
-        _ambientIndex: 0,
-        _ambientPaused: false,
-        _ambientStates: [
-            { name: 'watching',  duration: 2000 },
-            { name: 'nodding',   duration: 1800 },
-            { name: 'waving',    duration: 2000 },
-            { name: 'heartbeat', duration: 3600 }
-        ],
-
-        /**
-         * Start the ambient animation cycle.
-         * First animation plays after 5 seconds, then cycles every 12 seconds.
-         */
+        // Small movements while the chat is open: after 5 seconds, then every 12.
         startAmbientCycle: function () {
-            this.stopAmbientCycle();
-            this._ambientIndex = 0;
             var self = this;
-
-            // First ambient animation after 5 seconds
-            this._ambientTimer = setTimeout(function () {
-                self._playNextAmbient();
+            if (this.still) return;
+            this.stopAmbientCycle();
+            this.ambientTimer = setTimeout(function next() {
+                if (!self.robotState) {
+                    var item = self.ambientStates[self.ambientIndex++ % self.ambientStates.length];
+                    self.setRobotAnimation(item[0], item[1]);
+                }
+                self.ambientTimer = setTimeout(next, 12000);
             }, 5000);
         },
 
-        /**
-         * Stop the ambient animation cycle.
-         */
         stopAmbientCycle: function () {
-            if (this._ambientTimer) {
-                clearTimeout(this._ambientTimer);
-                this._ambientTimer = null;
-            }
-            // Remove any ambient classes
-            var $launcher = $('#authyo-unified-launcher');
-            $launcher.removeClass('authyo-robot-watching authyo-robot-nodding authyo-robot-waving authyo-robot-heartbeat');
+            clearTimeout(this.ambientTimer);
         },
 
-        /**
-         * Play the next ambient animation in the cycle.
-         */
-        _playNextAmbient: function () {
+        // While the visitor scrolls: on phones the robot makes room for the text, on larger screens it walks.
+        bindScroll: function () {
             var self = this;
-            var $launcher = $('#authyo-unified-launcher');
-
-            // Skip if chat is closed or an interaction animation is playing
-            if (!this.state.chatOpen) {
-                this.stopAmbientCycle();
-                return;
-            }
-
-            if (!this._ambientPaused) {
-                var anim = this._ambientStates[this._ambientIndex];
-
-                // Remove previous ambient classes
-                $launcher.removeClass('authyo-robot-watching authyo-robot-nodding authyo-robot-waving authyo-robot-heartbeat');
-
-                // Apply the ambient animation
-                $launcher.addClass('authyo-robot-' + anim.name);
-
-                // Remove the class after its duration
-                setTimeout(function () {
-                    $launcher.removeClass('authyo-robot-' + anim.name);
-                }, anim.duration);
-
-                // Advance to next animation in cycle
-                this._ambientIndex = (this._ambientIndex + 1) % this._ambientStates.length;
-            }
-
-            // Schedule next ambient animation (12 seconds between each)
-            this._ambientTimer = setTimeout(function () {
-                self._playNextAmbient();
-            }, 12000);
-        },
-
-        // ===== FEATURE: Scroll Walk Animation =====
-        _isWalking: false,
-        _scrollDelta: 0,
-        _lastScrollY: 0,
-        _scrollWalkTimeout: null,
-
-        /**
-         * Bind scroll event to trigger walking animation.
-         * Robot walks when user scrolls 300px+ while chat is closed.
-         */
-        bindScrollWalk: function () {
-            var self = this;
-            this._lastScrollY = window.scrollY || window.pageYOffset;
-
-            $(window).on('scroll.authyoRobotWalk', function () {
-                // Don't walk if chat is open or already walking
-                if (self.state.chatOpen || self._isWalking) return;
-
-                var currentScrollY = window.scrollY || window.pageYOffset;
-                self._scrollDelta += Math.abs(currentScrollY - self._lastScrollY);
-                self._lastScrollY = currentScrollY;
-
-                // Trigger walk after scrolling 300px+ total
-                if (self._scrollDelta >= 300) {
-                    self._scrollDelta = 0;
-                    self.triggerWalk();
+            var lastY = window.pageYOffset;
+            var walked = 0;
+            var resetTimer;
+            $(window).on('scroll', function () {
+                var y = window.pageYOffset;
+                var moved = y - lastY;
+                var $launcher = $('#authyo-unified-launcher');
+                if (window.innerWidth <= 480) {
+                    if (Math.abs(moved) < 10) return;
+                    lastY = y;
+                    $launcher.toggleClass('authyo-unified-launcher-away', moved > 0 && y > 0 && !self.chatOpen && !keyboardFocus($launcher[0]));
+                    return;
                 }
-
-                // Reset delta after 2 seconds of no scrolling
-                clearTimeout(self._scrollWalkTimeout);
-                self._scrollWalkTimeout = setTimeout(function () {
-                    self._scrollDelta = 0;
-                }, 2000);
+                lastY = y;
+                $launcher.removeClass('authyo-unified-launcher-away');
+                if (self.still || self.chatOpen || self.robotState) return;
+                walked += Math.abs(moved);
+                clearTimeout(resetTimer);
+                resetTimer = setTimeout(function () { walked = 0; }, 2000);
+                if (walked >= 300) {
+                    walked = 0;
+                    self.setRobotAnimation('walking', 4700);
+                }
             });
         },
 
-        /**
-         * Trigger the robot walking animation.
-         * Robot walks left, turns, walks right, then returns to center.
-         */
-        triggerWalk: function () {
-            if (this._isWalking || this.state.chatOpen) return;
-            this._isWalking = true;
-
-            var $launcher = $('#authyo-unified-launcher');
-            var self = this;
-
-            // Clear any other animations and start walking
-            $launcher.removeClass(this._allRobotClasses);
-            $launcher.addClass('authyo-robot-walking');
-
-            // After walk finishes (4.5s), return to idle
-            setTimeout(function () {
-                $launcher.removeClass('authyo-robot-walking');
-                self._isWalking = false;
-            }, 4700);
-        },
-
-        // ===== FEATURE: Sound Notifications =====
+        // ===== Sound =====
         soundEnabled: true,
 
         playNotificationSound: function () {
-            if (!this.soundEnabled) return;
+            if (!this.soundEnabled || this.quiet) return; // Browsers allow sound only after a click
             try {
-                var ctx = new (window.AudioContext || window.webkitAudioContext)();
+                this.audio = this.audio || new (window.AudioContext || window.webkitAudioContext)();
+                var ctx = this.audio;
                 var osc = ctx.createOscillator();
                 var gain = ctx.createGain();
                 osc.connect(gain);
                 gain.connect(ctx.destination);
                 osc.frequency.value = 800;
                 osc.type = 'sine';
-                gain.gain.value = 0.08;
+                gain.gain.setValueAtTime(0.08, ctx.currentTime);
                 gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
                 osc.start(ctx.currentTime);
                 osc.stop(ctx.currentTime + 0.3);
-            } catch (e) { /* AudioContext not available */ }
+            } catch (e) { /* no sound on this device */ }
         },
 
         toggleSound: function () {
             this.soundEnabled = !this.soundEnabled;
-            var $btn = $('#authyo-unified-sound-toggle');
-            $btn.html(this.soundEnabled ? '&#128264;' : '&#128263;');
-            $btn.attr('title', this.soundEnabled ? 'Mute' : 'Unmute');
-            try { localStorage.setItem('authyo_sound', this.soundEnabled ? '1' : '0'); } catch (e) {}
+            this.showSoundState();
+            try { localStorage.setItem('authyo_sound', this.soundEnabled ? '1' : '0'); } catch (e) { /* storage not available */ }
+        },
+
+        showSoundState: function () {
+            var title = t(this.soundEnabled ? 'sound_off' : 'sound_on'); // What a click does
+            $('#authyo-unified-sound-toggle').html(this.soundEnabled ? ICONS.soundOn : ICONS.soundOff).attr({ title: title, 'aria-label': title });
         },
 
         loadSoundPreference: function () {
-            try {
-                var pref = localStorage.getItem('authyo_sound');
-                if (pref === '0') this.soundEnabled = false;
-            } catch (e) {}
+            try { this.soundEnabled = localStorage.getItem('authyo_sound') !== '0'; } catch (e) { /* storage not available */ }
         },
 
-        // ===== FEATURE: Visitor Satisfaction Rating =====
-        showRatingPrompt: function () {
+        // ===== Rating: once, after the third answer =====
+        maybeAskRating: function () {
             var self = this;
-            var $rating = $('<div class="authyo-unified-rating">' +
-                '<span class="authyo-unified-rating-text">' + this.escHtml(authyoUnifiedParams.i18n.rate_chat || 'Was this helpful?') + '</span>' +
-                '<button class="authyo-unified-rate-btn" data-rating="1" title="Yes">&#128077;</button>' +
-                '<button class="authyo-unified-rate-btn" data-rating="0" title="No">&#128078;</button>' +
-                '</div>');
+            this.state.answers++;
+            if (this.state.answers < 3 || this.state.rated) return;
+            this.state.rated = true;
+
+            var $rating = $('<div class="authyo-unified-rating"></div>').append($('<span></span>').text(t('rate_chat')));
+            [[1, 'yes', '\uD83D\uDC4D'], [0, 'no', '\uD83D\uDC4E']].forEach(function (choice) {
+                button('authyo-unified-rate-btn', choice[2]).attr({ title: t(choice[1]), 'aria-label': t(choice[1]) }).on('click', function () {
+                    $rating.empty().append($('<span></span>').text(t('thanks_rating')));
+                    self.unsaved = true;
+                    self.saveToServer(); // The rating belongs to the saved chat
+                    self.post(params.restUrl + 'rate', { session_id: self.getSessionId(), rating: choice[0] }, function () {}, true);
+                }).appendTo($rating);
+            });
             $('#authyo-unified-messages').append($rating);
             this.scrollToBottom();
-
-            $rating.find('.authyo-unified-rate-btn').on('click', function () {
-                var rating = $(this).data('rating');
-                $rating.html('<span class="authyo-unified-rating-text">' + self.escHtml(authyoUnifiedParams.i18n.thanks_rating || 'Thanks for your feedback!') + '</span>');
-                // Send rating to server
-                $.ajax({
-                    url: authyoUnifiedParams.restUrl + 'rate',
-                    method: 'POST',
-                    contentType: 'application/json',
-                    data: JSON.stringify({ session_id: self.getSessionId(), rating: rating })
-                });
-            });
         },
 
-        getSessionId: function () {
-            if (!this._sessionId) {
-                try {
-                    this._sessionId = sessionStorage.getItem('authyo_session_id');
-                    if (!this._sessionId) {
-                        this._sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-                        sessionStorage.setItem('authyo_session_id', this._sessionId);
-                    }
-                } catch (e) {
-                    this._sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-                }
-            }
-            return this._sessionId;
-        },
-
-        // ===== FEATURE: Read Receipts / Message Status =====
-        appendMessageWithStatus: function (text, sender, isHtml) {
-            var color = sender === 'user' ? ' style="background-color:' + escAttr(authyoUnifiedParams.themeColor || '#0073aa') + ';"' : '';
-            var content = isHtml ? text : this.formatMessage(text);
-            var timeStr = this.getTimeString();
-            var statusHtml = sender === 'user' ? '<span class="authyo-unified-msg-status">&#10003;</span>' : '';
-
-            var msgHtml = '<div class="authyo-unified-msg-bubble ' + sender + '"' + color + '>' +
-                content +
-                '<span class="authyo-unified-msg-time">' + timeStr + ' ' + statusHtml + '</span>' +
-                '</div>';
-
-            var $msg = $('<div class="authyo-unified-msg-row ' + sender + '">' + msgHtml + '</div>');
-            $('#authyo-unified-messages').append($msg);
-            this.scrollToBottom();
-            return $msg;
-        },
-
-        markDelivered: function ($msg) {
-            $msg.find('.authyo-unified-msg-status').html('&#10003;&#10003;');
-        },
-
-        // ===== FEATURE: Proactive Chat Triggers =====
+        // ===== Open by itself (settings) =====
         initProactiveTriggers: function () {
-            var triggers = authyoUnifiedParams.proactiveTriggers || [];
-            if (triggers.length === 0) return;
-
             var self = this;
-            var currentPath = window.location.pathname;
 
-            triggers.forEach(function (trigger) {
-                // Check if trigger matches current page
-                if (trigger.page && currentPath.indexOf(trigger.page) === -1) return;
+            // At most once per visit, never over an existing chat or while typing in a form
+            function openOnce(trigger) {
+                var seen = self.autoOpened;
+                try { seen = seen || sessionStorage.getItem('authyo_auto_opened'); } catch (e) { /* storage not available */ }
+                var el = document.activeElement;
+                var typing = el && (/^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(el.tagName) || el.isContentEditable);
+                if (seen || typing || self.chatOpen || self.state.history.length) return;
+
+                self.autoOpened = true;
+                try { sessionStorage.setItem('authyo_auto_opened', '1'); } catch (e) { /* storage not available */ }
+                self.openChat();
+                if (params.chatMode !== 'lead_only') self.addBotMessage(trigger.message);
+            }
+
+            (params.proactiveTriggers || []).forEach(function (trigger) {
+                if (trigger.page && window.location.pathname.indexOf(trigger.page) === -1) return;
 
                 if (trigger.type === 'time') {
-                    // Open chat after N seconds
-                    setTimeout(function () {
-                        if (!self.state.chatOpen && self.state.history.length === 0) {
-                            self.toggleChat();
-                            if (trigger.message) {
-                                self.addBotMessage(trigger.message);
-                            }
-                        }
-                    }, (trigger.delay || 10) * 1000);
+                    setTimeout(function () { openOnce(trigger); }, (trigger.delay || 10) * 1000);
                 } else if (trigger.type === 'exit_intent') {
-                    // Detect mouse leaving viewport (desktop only)
-                    $(document).on('mouseleave.authyoProactive', function (e) {
-                        if (e.clientY < 5 && !self.state.chatOpen && self.state.history.length === 0) {
-                            $(document).off('mouseleave.authyoProactive');
-                            self.toggleChat();
-                            if (trigger.message) {
-                                self.addBotMessage(trigger.message);
-                            }
-                        }
+                    // The mouse leaves at the top of the page (computers only)
+                    $(document).on('mouseleave', function (e) {
+                        if (e.clientY < 5) openOnce(trigger);
                     });
                 } else if (trigger.type === 'scroll') {
-                    // Open after scrolling N% of page
-                    var triggered = false;
-                    $(window).on('scroll.authyoProactive', function () {
-                        if (triggered || self.state.chatOpen) return;
-                        var scrollPct = ($(window).scrollTop() / ($(document).height() - $(window).height())) * 100;
-                        if (scrollPct >= (trigger.scroll_percent || 50)) {
-                            triggered = true;
-                            self.toggleChat();
-                            if (trigger.message) {
-                                self.addBotMessage(trigger.message);
-                            }
-                        }
+                    $(window).on('scroll', function () {
+                        var percent = ($(window).scrollTop() / ($(document).height() - $(window).height())) * 100;
+                        if (percent >= (trigger.scroll_percent || 50)) openOnce(trigger);
                     });
                 }
             });
         },
 
-        // ===== FEATURE: Email Transcript =====
-        offerTranscript: function () {
-            var self = this;
-            var $offer = $('<div class="authyo-unified-transcript-offer">' +
-                '<button class="authyo-unified-transcript-btn">' + this.escHtml(authyoUnifiedParams.i18n.email_transcript || 'Email me this conversation') + '</button>' +
-                '</div>');
-            $('#authyo-unified-messages').append($offer);
-            this.scrollToBottom();
+        // ===== Business hours =====
+        isOpenNow: function () {
+            var hours = params.businessHours;
+            if (!hours || !hours.enabled) return true;
 
-            $offer.find('.authyo-unified-transcript-btn').on('click', function () {
-                $offer.html(
-                    '<div class="authyo-unified-transcript-form">' +
-                    '<input type="email" id="authyo-unified-transcript-email" placeholder="your@email.com" style="flex:1;padding:6px 10px;border:1px solid #dee2e6;border-radius:8px;font-size:13px;">' +
-                    '<button id="authyo-unified-transcript-send" style="padding:6px 14px;border:none;border-radius:8px;background:' + escAttr(authyoUnifiedParams.themeColor || '#0073aa') + ';color:#fff;cursor:pointer;font-size:13px;">Send</button>' +
-                    '</div>'
-                );
-                $('#authyo-unified-transcript-send').on('click', function () {
-                    var email = $('#authyo-unified-transcript-email').val().trim();
-                    if (!email) return;
-                    $.ajax({
-                        url: authyoUnifiedParams.restUrl + 'send-transcript',
-                        method: 'POST',
-                        contentType: 'application/json',
-                        data: JSON.stringify({ email: email, session_id: self.getSessionId(), messages: self.state.history })
-                    });
-                    $offer.html('<span style="font-size:12px;color:#6c757d;">' + self.escHtml(authyoUnifiedParams.i18n.transcript_sent || 'Transcript sent!') + '</span>');
-                });
-            });
+            var now = this.siteTime(hours);
+            var dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+            // [opening, closing] of a day as numbers like 930 and 1730, or null when closed
+            function hoursOf(day) {
+                var d = (hours.schedule || {})[dayNames[day]];
+                if (!d || d.closed || !d.open || !d.close) return null;
+                var open = parseInt(d.open.replace(':', ''), 10);
+                var close = parseInt(d.close.replace(':', ''), 10);
+                return open === close ? [0, 2400] : [open, close]; // 00:00 to 00:00: the whole day
+            }
+
+            var today = hoursOf(now.day);
+            if (today) {
+                var overnight = today[1] < today[0]; // For example 18:00 to 02:00
+                if (now.time >= today[0] && (overnight || now.time <= today[1])) return true;
+            }
+            // Past midnight, still in yesterday's overnight hours
+            var yesterday = hoursOf((now.day + 6) % 7);
+            return !!yesterday && yesterday[1] < yesterday[0] && now.time <= yesterday[1];
         },
 
-        // ===== FEATURE: Business Hours / Offline Mode =====
-        checkBusinessHours: function () {
-            var hours = authyoUnifiedParams.businessHours;
-            if (!hours || !hours.enabled) return true; // no restriction
+        // Day (0 = Sunday) and time (for example 1730) at the site, not on the visitor's clock.
+        siteTime: function (hours) {
+            if (hours.timezone) {
+                try {
+                    var parts = {};
+                    new Intl.DateTimeFormat('en-US', {
+                        timeZone: hours.timezone, weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false
+                    }).formatToParts(new Date()).forEach(function (part) { parts[part.type] = part.value; });
+                    return {
+                        day: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday),
+                        time: (parseInt(parts.hour, 10) % 24) * 100 + parseInt(parts.minute, 10)
+                    };
+                } catch (e) { /* very old browser: use the offset */ }
+            }
+            var site = new Date(Date.now() + (parseFloat(hours.gmtOffset) || 0) * 3600000);
+            return { day: site.getUTCDay(), time: site.getUTCHours() * 100 + site.getUTCMinutes() };
+        },
 
-            var now = new Date();
-            var day = now.getDay(); // 0=Sun, 6=Sat
-            var time = now.getHours() * 100 + now.getMinutes(); // e.g., 930, 1730
-
-            var schedule = hours.schedule || {};
-            var dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-            var today = schedule[dayNames[day]];
-
-            if (!today || today.closed) return false; // closed today
-
-            var open = parseInt(today.open.replace(':', ''), 10);
-            var close = parseInt(today.close.replace(':', ''), 10);
-
-            return time >= open && time <= close;
+        updateStatus: function () {
+            $('#authyo-unified-status').text(t(this.isOpenNow() ? 'online' : 'offline'));
         },
 
         getOfflineMessage: function () {
-            return authyoUnifiedParams.businessHours && authyoUnifiedParams.businessHours.offlineMessage
-                ? authyoUnifiedParams.businessHours.offlineMessage
-                : authyoUnifiedParams.i18n.offline_message || "We're currently offline. Please leave a message and we'll get back to you!";
+            return (params.businessHours && params.businessHours.offlineMessage) || t('offline_message');
         }
     };
 
-    $(document).ready(function () {
-        Unified.init();
-    });
+    $(function () { Chat.init(); });
 
 })(jQuery);

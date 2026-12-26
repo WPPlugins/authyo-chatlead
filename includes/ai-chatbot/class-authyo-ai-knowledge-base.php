@@ -45,9 +45,10 @@ class Authyo_AI_Knowledge_Base {
      *
      * @param string $title   A title/label for this content source.
      * @param string $content The text content to store.
+     * @param string $replace Source that the text replaces, '' for a new text.
      * @return int|WP_Error Number of chunks created or error.
      */
-    public function add_text( $title, $content ) {
+    public function add_text( $title, $content, $replace = '' ) {
         if ( empty( trim( $content ) ) ) {
             return new WP_Error( 'empty_content', __( 'Content cannot be empty.', 'authyo-chatlead' ) );
         }
@@ -59,6 +60,9 @@ class Authyo_AI_Knowledge_Base {
 
         // Invalidate AI response cache since KB content has changed
         if ( ! is_wp_error( $result ) ) {
+            if ( '' !== $replace ) {
+                $this->delete_source( $replace );
+            }
             $this->invalidate_response_cache();
         }
 
@@ -77,20 +81,11 @@ class Authyo_AI_Knowledge_Base {
             return new WP_Error( 'invalid_url', __( 'Invalid URL provided.', 'authyo-chatlead' ) );
         }
 
-        // SSRF protection: block requests to private/loopback IP ranges
-        $parsed = wp_parse_url( $url );
-        $host   = isset( $parsed['host'] ) ? $parsed['host'] : '';
-        $ip     = gethostbyname( $host );
-        if ( $ip && filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) === false ) {
-            return new WP_Error( 'invalid_url', __( 'Internal or private network URLs are not allowed.', 'authyo-chatlead' ) );
-        }
-
-        // Admin-only endpoint: admin explicitly provides the URL
-        $sslverify = defined( 'AUTHYO_DISABLE_SSL_VERIFY' ) && AUTHYO_DISABLE_SSL_VERIFY ? false : true;
-        $response = wp_remote_get( $url, array(
-            'timeout'    => 30,
-            'user-agent' => 'Authyo-ChatLead-Bot/1.0',
-            'sslverify'  => $sslverify,
+        // The safe function refuses private addresses, also after a redirect
+        $response = wp_safe_remote_get( $url, array(
+            'timeout'             => 30,
+            'user-agent'          => 'Authyo-ChatLead-Bot/1.0',
+            'limit_response_size' => 5 * MB_IN_BYTES,
         ) );
 
         if ( is_wp_error( $response ) ) {
@@ -107,7 +102,15 @@ class Authyo_AI_Knowledge_Base {
             ) );
         }
 
-        $html = wp_remote_retrieve_body( $response );
+        $type = wp_remote_retrieve_header( $response, 'content-type' );
+        if ( is_string( $type ) && $type !== '' && ! preg_match( '#^(text/|application/xhtml)#i', $type ) ) {
+            return new WP_Error( 'not_a_page', __( 'This address is not a web page. Please copy the text of the file and add it as text.', 'authyo-chatlead' ) );
+        }
+
+        $html = $this->to_utf8( wp_remote_retrieve_body( $response ), is_string( $type ) ? $type : '' );
+        if ( $html === false ) {
+            return new WP_Error( 'unreadable_page', __( 'The text of this page cannot be read. Please copy it from the page and add it as text.', 'authyo-chatlead' ) );
+        }
         $text = $this->extract_text_from_html( $html );
 
         if ( empty( trim( $text ) ) ) {
@@ -126,6 +129,43 @@ class Authyo_AI_Knowledge_Base {
         $this->invalidate_response_cache();
 
         return $result;
+    }
+
+    /**
+     * Convert a page to UTF-8. Older pages often use another character set.
+     *
+     * @param string $html Page.
+     * @param string $type Content-Type header.
+     * @return string|false False if it cannot be read.
+     */
+    private function to_utf8( $html, $type ) {
+        $charset = '';
+        if ( preg_match( '/charset\s*=\s*["\']?\s*([\w.:-]+)/i', $type, $found ) || preg_match( '/<meta[^>]+charset\s*=\s*["\']?\s*([\w.:-]+)/i', substr( $html, 0, 4096 ), $found ) ) {
+            $charset = strtolower( $found[1] );
+        }
+        $is_utf8 = function ( $text ) {
+            return is_string( $text ) && $text !== '' && preg_match( '//u', $text ) === 1;
+        };
+        // Right as it is. Only a few character sets look like UTF-8 without being it.
+        if ( $is_utf8( $html ) && ! preg_match( '/^(utf-?(16|32)|iso-2022|hz)/', $charset ) ) {
+            return $html;
+        }
+        if ( $charset === 'utf-8' || $charset === 'utf8' ) {
+            // A few broken characters, or cut off in the middle of one
+            $fixed = function_exists( 'mb_convert_encoding' ) ? mb_convert_encoding( $html, 'UTF-8', 'UTF-8' ) : wp_check_invalid_utf8( $html, true );
+        } else {
+            // Browsers read these names as windows-1252 too
+            $from  = in_array( $charset, array( '', 'iso-8859-1', 'latin1', 'us-ascii' ), true ) ? 'windows-1252' : $charset;
+            $fixed = false;
+            if ( function_exists( 'iconv' ) ) {
+                // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An unknown character set gives a warning; the result is checked
+                $fixed = @iconv( $from, 'UTF-8//IGNORE', $html );
+            }
+            if ( ! $fixed && function_exists( 'mb_convert_encoding' ) && in_array( $from, array_map( 'strtolower', mb_list_encodings() ), true ) ) {
+                $fixed = mb_convert_encoding( $html, 'UTF-8', $from );
+            }
+        }
+        return $is_utf8( $fixed ) ? $fixed : false;
     }
 
     /**
@@ -198,22 +238,24 @@ class Authyo_AI_Knowledge_Base {
 
             // Try to break at a sentence boundary
             if ( $position + self::CHUNK_SIZE < $length ) {
-                $last_period = mb_strrpos( $chunk, '.' );
-                $last_newline = mb_strrpos( $chunk, "\n" );
-                $break_at = max( $last_period, $last_newline );
-
-                if ( $break_at !== false && $break_at > self::CHUNK_SIZE * 0.3 ) {
-                    $chunk = mb_substr( $chunk, 0, $break_at + 1 );
+                if ( preg_match( '/^.*[.\n]/su', $chunk, $complete ) && mb_strlen( $complete[0] ) > self::CHUNK_SIZE * 0.3 ) {
+                    $chunk = $complete[0];
                 }
             }
 
+            $size  = mb_strlen( $chunk );
             $chunk = trim( $chunk );
-            if ( ! empty( $chunk ) ) {
+            if ( $chunk !== '' ) {
                 $chunks[] = $chunk;
             }
 
+            // The rest of the text is in this piece
+            if ( $position + $size >= $length ) {
+                break;
+            }
+
             // Move position forward, accounting for overlap
-            $advance = mb_strlen( $chunk );
+            $advance = $size;
             if ( $advance < self::CHUNK_OVERLAP ) {
                 $advance = self::CHUNK_SIZE;
             }
@@ -239,30 +281,57 @@ class Authyo_AI_Knowledge_Base {
         // Ensure the table exists (handles case where plugin was updated without reactivation)
         $this->maybe_create_table();
 
+        $title = mb_substr( $title, 0, 255 ); // Size of the column
+
+        // The same text or page added before: the new copy replaces it. A page is the same page under a new title too.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
+        $older = $wpdb->get_col( $wpdb->prepare(
+            "SELECT DISTINCT source_id FROM {$table} WHERE source_type = %s AND source_ref = %s AND chunk_index = 0 AND ( source_type = 'url' OR ( source_title = %s AND content = %s ) )", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
+            $source_type,
+            $source_ref,
+            $title,
+            (string) reset( $chunks )
+        ) );
+
         // Generate a source_id to group chunks from the same source
         $source_id = wp_generate_uuid4();
 
         $count = 0;
         foreach ( $chunks as $index => $chunk_text ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $result = $wpdb->insert( $table, array(
+            $row = array(
                 'source_id'   => $source_id,
                 'source_type' => $source_type,
                 'source_title' => $title,
                 'source_ref'  => $source_ref,
                 'chunk_index' => $index,
                 'content'     => $chunk_text,
-                'word_count'  => str_word_count( $chunk_text ),
+                'word_count'  => count( preg_split( '/\s+/u', $chunk_text, -1, PREG_SPLIT_NO_EMPTY ) ),
                 'created_at'  => current_time( 'mysql' ),
-            ), array( '%s', '%s', '%s', '%s', '%d', '%s', '%d', '%s' ) );
-
-            if ( $result !== false ) {
-                $count++;
+            );
+            $formats = array( '%s', '%s', '%s', '%s', '%d', '%s', '%d', '%s' );
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
+            $result = $wpdb->insert( $table, $row, $formats );
+            if ( $result === false ) {
+                // Old databases cannot save emojis
+                $row['source_title'] = preg_replace( '/[\x{10000}-\x{10FFFF}]/u', '', $title );
+                $row['content']      = preg_replace( '/[\x{10000}-\x{10FFFF}]/u', '', $chunk_text );
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
+                $result = $wpdb->insert( $table, $row, $formats );
             }
+
+            if ( $result === false ) {
+                break;
+            }
+            $count++;
         }
 
-        if ( $count === 0 && ! empty( $chunks ) ) {
+        if ( $count < count( $chunks ) ) {
+            $this->delete_source( $source_id ); // Not half a text
             return new WP_Error( 'db_error', __( 'Failed to store content in the database. Please deactivate and reactivate the plugin.', 'authyo-chatlead' ) );
+        }
+
+        foreach ( $older as $old_id ) {
+            $this->delete_source( $old_id );
         }
 
         return $count;
@@ -277,7 +346,7 @@ class Authyo_AI_Knowledge_Base {
         $table = $this->get_table_name();
 
         // Quick check: if table exists, skip
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $table ) ) === $table ) {
             return;
         }
@@ -309,10 +378,10 @@ class Authyo_AI_Knowledge_Base {
         if ( class_exists( 'Authyo_Module_Fulltext_Search' ) && Authyo_Module_Fulltext_Search::is_available() ) {
             $ft_query = sanitize_text_field( $query );
             if ( ! empty( $ft_query ) ) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
                 $results = $wpdb->get_results(
                     $wpdb->prepare(
-                        "SELECT *, MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) AS relevance_score FROM {$table} WHERE MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) ORDER BY relevance_score DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                        "SELECT *, MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) AS relevance_score FROM {$table} WHERE MATCH(content) AGAINST(%s IN NATURAL LANGUAGE MODE) ORDER BY relevance_score DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                         $ft_query,
                         $ft_query,
                         $max_chunks
@@ -326,24 +395,14 @@ class Authyo_AI_Knowledge_Base {
             }
         }
 
-        // Use Unicode-aware keyword extraction if multilang module is available
-        if ( class_exists( 'Authyo_Module_Multilang' ) && Authyo_Module_Multilang::is_enabled() ) {
-            $keywords = Authyo_Module_Multilang::extract_keywords_unicode( $query );
-        } else {
-            $keywords = $this->extract_keywords( $query );
-        }
-
-        // Legacy: Extract significant keywords (3+ chars, no stop words)
-        if ( empty( $keywords ) ) {
-            $keywords = $this->extract_keywords( $query );
-        }
+        $keywords = $this->extract_keywords( $query );
 
         if ( empty( $keywords ) ) {
             // Fallback: return the most recent chunks
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
             return $wpdb->get_results(
                 $wpdb->prepare(
-                    "SELECT * FROM {$table} ORDER BY created_at DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                    "SELECT * FROM {$table} ORDER BY created_at DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                     $max_chunks
                 ),
                 ARRAY_A
@@ -355,16 +414,16 @@ class Authyo_AI_Knowledge_Base {
         $like_values  = array();
         foreach ( $keywords as $keyword ) {
             $like_clauses[] = "( LOWER(content) LIKE %s )";
-            $like_values[]  = '%' . $wpdb->esc_like( strtolower( $keyword ) ) . '%';
+            $like_values[]  = '%' . $wpdb->esc_like( $keyword ) . '%';
         }
 
         $score_expr = implode( ' + ', $like_clauses );
 
         // Use WHERE instead of HAVING for MySQL 5.7+ ONLY_FULL_GROUP_BY compatibility
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
         $results = $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT *, ({$score_expr}) AS relevance_score FROM {$table} WHERE ({$score_expr}) > 0 ORDER BY relevance_score DESC, chunk_index ASC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "SELECT *, ({$score_expr}) AS relevance_score FROM {$table} WHERE ({$score_expr}) > 0 ORDER BY relevance_score DESC, chunk_index ASC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 // Values appear twice: once for the SELECT alias, once for the WHERE filter
                 array_merge( $like_values, $like_values, array( $max_chunks ) )
             ),
@@ -393,21 +452,19 @@ class Authyo_AI_Knowledge_Base {
             'than', 'so', 'no', 'just', 'also', 'very', 'please', 'tell',
         );
 
-        // Normalize and split
-        $query = strtolower( trim( $query ) );
-        $query = preg_replace( '/[^a-z0-9\s]/', ' ', $query );
-        $words = preg_split( '/\s+/', $query );
-
-        // Filter out stop words and short words
         $keywords = array();
-        foreach ( $words as $word ) {
-            $word = trim( $word );
-            if ( mb_strlen( $word ) >= 3 && ! in_array( $word, $stop_words, true ) ) {
+        foreach ( preg_split( '/[\s\p{P}\p{S}]+/u', Authyo_AI_Utils::lower( $query ), -1, PREG_SPLIT_NO_EMPTY ) ?: array() as $word ) {
+            if ( preg_match( '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}]/u', $word ) ) {
+                // These languages have no spaces between words: search for pairs of letters
+                for ( $i = 0; $i < min( 20, max( 1, mb_strlen( $word ) - 1 ) ); $i++ ) {
+                    $keywords[] = mb_substr( $word, $i, 2 );
+                }
+            } elseif ( mb_strlen( $word ) >= ( preg_match( '/^[a-z0-9]+$/', $word ) ? 3 : 2 ) && ! in_array( $word, $stop_words, true ) ) {
                 $keywords[] = $word;
             }
         }
 
-        return array_unique( $keywords );
+        return array_slice( array_unique( $keywords ), 0, 60 );
     }
 
     /**
@@ -420,9 +477,9 @@ class Authyo_AI_Knowledge_Base {
         $table = $this->get_table_name();
 
         // All selected non-aggregate columns included in GROUP BY for ONLY_FULL_GROUP_BY compatibility
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         return $wpdb->get_results(
-            "SELECT source_id, source_type, source_title, source_ref, COUNT(*) as chunk_count, SUM(word_count) as total_words, MIN(created_at) as created_at FROM {$table} GROUP BY source_id, source_type, source_title, source_ref ORDER BY created_at DESC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            "SELECT source_id, source_type, source_title, source_ref, COUNT(*) as chunk_count, SUM(word_count) as total_words, MIN(created_at) as created_at FROM {$table} GROUP BY source_id, source_type, source_title, source_ref ORDER BY created_at DESC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             ARRAY_A
         );
     }
@@ -437,14 +494,40 @@ class Authyo_AI_Knowledge_Base {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Own table, its name comes from $wpdb->prefix
         return $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT id, chunk_index, content, word_count FROM {$table} WHERE source_id = %s ORDER BY chunk_index ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "SELECT id, chunk_index, content, word_count FROM {$table} WHERE source_id = %s ORDER BY chunk_index ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $source_id
             ),
             ARRAY_A
         );
+    }
+
+    /**
+     * The whole text of a source. The pieces overlap a little, which is taken out again.
+     *
+     * @param string $source_id The source UUID.
+     * @return string
+     */
+    public function get_text( $source_id ) {
+        $text = '';
+        $last = '';
+        foreach ( $this->get_chunks_by_source( $source_id ) as $chunk ) {
+            $next = $chunk['content'];
+            $size = min( self::CHUNK_OVERLAP, mb_strlen( $last ), mb_strlen( $next ) );
+            // A shorter match is only by chance
+            while ( $size >= 20 && mb_substr( $last, -$size ) !== mb_substr( $next, 0, $size ) ) {
+                $size--;
+            }
+            if ( $size >= 20 ) {
+                $text .= mb_substr( $next, $size );
+            } else {
+                $text .= ( '' === $text ? '' : "\n\n" ) . $next;
+            }
+            $last = $next;
+        }
+        return $text;
     }
 
     /**
@@ -457,7 +540,7 @@ class Authyo_AI_Knowledge_Base {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         $result = $wpdb->delete( $table, array( 'source_id' => $source_id ), array( '%s' ) );
 
         // Invalidate AI response cache since KB content has changed
@@ -469,53 +552,16 @@ class Authyo_AI_Knowledge_Base {
     }
 
     /**
-     * Get total chunk count.
-     *
-     * @return int
-     */
-    public function get_total_chunks() {
-        global $wpdb;
-        $table = esc_sql( $this->get_table_name() );
-
-        return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-    }
-
-    /**
-     * Get detailed statistics about the knowledge base.
+     * Get the number of texts and web pages.
      *
      * @return array
      */
     public function get_stats() {
         global $wpdb;
-        $table = $this->get_table_name();
+        $table = esc_sql( $this->get_table_name() );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $row = $wpdb->get_row(
-            "SELECT COUNT(*) AS total_chunks, COUNT(DISTINCT source_id) AS total_sources, COALESCE(SUM(word_count), 0) AS total_words, MIN(created_at) AS oldest, MAX(created_at) AS newest FROM {$table}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            ARRAY_A
-        );
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $type_counts = $wpdb->get_results(
-            "SELECT source_type, COUNT(DISTINCT source_id) AS count FROM {$table} GROUP BY source_type", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            ARRAY_A
-        );
-
-        $by_type = array();
-        if ( $type_counts ) {
-            foreach ( $type_counts as $tc ) {
-                $by_type[ $tc['source_type'] ] = (int) $tc['count'];
-            }
-        }
-
-        return array(
-            'total_sources' => (int) ( $row['total_sources'] ?? 0 ),
-            'total_chunks'  => (int) ( $row['total_chunks'] ?? 0 ),
-            'total_words'   => (int) ( $row['total_words'] ?? 0 ),
-            'sources_by_type' => $by_type,
-            'oldest_entry'  => $row['oldest'] ?? null,
-            'newest_entry'  => $row['newest'] ?? null,
-        );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
+        return array( 'total_sources' => (int) $wpdb->get_var( "SELECT COUNT(DISTINCT source_id) FROM {$table}" ) );
     }
 
     /**
@@ -528,7 +574,7 @@ class Authyo_AI_Knowledge_Base {
         $table = $this->get_table_name();
 
         // Use DELETE instead of TRUNCATE for broader hosting compatibility (TRUNCATE requires DROP privilege)
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         $result = $wpdb->query( "DELETE FROM {$table}" );
 
         // Invalidate AI response cache since all KB content was removed

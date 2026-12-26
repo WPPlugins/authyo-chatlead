@@ -79,20 +79,6 @@ class Authyo_AI_Rest_Controller {
             'permission_callback' => array( $this, 'check_admin' ),
         ) );
 
-        // Admin: KB export as JSON
-        register_rest_route( $this->namespace, '/knowledge-base/export', array(
-            'methods'             => 'GET',
-            'callback'            => array( $this, 'export_kb' ),
-            'permission_callback' => array( $this, 'check_admin' ),
-        ) );
-
-        // Admin: KB import from JSON
-        register_rest_route( $this->namespace, '/knowledge-base/import', array(
-            'methods'             => 'POST',
-            'callback'            => array( $this, 'import_kb' ),
-            'permission_callback' => array( $this, 'check_admin' ),
-        ) );
-
         // Public: Rate a conversation
         register_rest_route( $this->namespace, '/rate', array(
             'methods'             => 'POST',
@@ -107,12 +93,6 @@ class Authyo_AI_Rest_Controller {
             'permission_callback' => '__return_true',
         ) );
 
-        // Public: Send email transcript
-        register_rest_route( $this->namespace, '/send-transcript', array(
-            'methods'             => 'POST',
-            'callback'            => array( $this, 'send_transcript' ),
-            'permission_callback' => '__return_true',
-        ) );
 
         // Admin: Get conversation logs
         register_rest_route( $this->namespace, '/conversations', array(
@@ -135,10 +115,10 @@ class Authyo_AI_Rest_Controller {
             ),
         ) );
 
-        // Admin: Get fallback gaps
-        register_rest_route( $this->namespace, '/fallback-gaps', array(
-            'methods'             => 'GET',
-            'callback'            => array( $this, 'get_fallback_gaps' ),
+        // Admin: Delete a question from the list of unanswered ones
+        register_rest_route( $this->namespace, '/fallback-gaps/(?P<id>\d+)', array(
+            'methods'             => 'DELETE',
+            'callback'            => array( $this, 'delete_fallback_gap' ),
             'permission_callback' => array( $this, 'check_admin' ),
         ) );
 
@@ -194,48 +174,19 @@ class Authyo_AI_Rest_Controller {
      *
      * @return WP_REST_Response
      */
-    public function test_connection() {
-        $provider = $this->get_provider();
-
-        if ( is_wp_error( $provider ) ) {
-            return rest_ensure_response( array(
-                'success' => false,
-                'message' => $provider->get_error_message(),
-            ) );
-        }
-
-        // Send a simple test message
-        $reply = $provider->chat(
-            array( array( 'role' => 'user', 'content' => 'Say "Connection successful" in exactly those words.' ) ),
-            'You are a test bot. Respond with exactly: Connection successful',
-            array( 'max_tokens' => 20, 'temperature' => 0 )
+    public function test_connection( $request ) {
+        $text = function ( $name, $default = '' ) use ( $request ) {
+            $value = $request->get_param( $name );
+            return is_string( $value ) ? trim( sanitize_text_field( $value ) ) : $default;
+        };
+        $result = Authyo_AI_Utils::test_provider(
+            $text( 'provider', get_option( 'authyo_ai_provider', 'openai' ) ),
+            $text( 'api_key' ),
+            $text( 'model', get_option( 'authyo_ai_model', '' ) )
         );
-
-        // Log test usage
-        $usage = $provider->get_last_usage();
-        if ( ! empty( $usage ) && class_exists( 'Authyo_Module_Usage_Tracker' ) ) {
-            $tracker = new Authyo_Module_Usage_Tracker();
-            $tracker->log_usage( array(
-                'provider'          => $provider->get_slug(),
-                'model'             => $provider->get_model(),
-                'prompt_tokens'     => $usage['prompt_tokens'],
-                'completion_tokens' => $usage['completion_tokens'],
-                'total_tokens'      => $usage['total_tokens'],
-                'request_type'      => 'test',
-            ) );
-        }
-
-        if ( is_wp_error( $reply ) ) {
-            return rest_ensure_response( array(
-                'success' => false,
-                'message' => $reply->get_error_message(),
-            ) );
-        }
-
         return rest_ensure_response( array(
-            'success' => true,
-            'message' => __( 'Connection successful! AI provider is working.', 'authyo-chatlead' ),
-            'reply'   => $reply,
+            'success' => $result === true,
+            'message' => is_wp_error( $result ) ? $result->get_error_message() : __( 'It works. The AI answered.', 'authyo-chatlead' ),
         ) );
     }
 
@@ -246,16 +197,19 @@ class Authyo_AI_Rest_Controller {
      * @return WP_REST_Response|WP_Error
      */
     public function handle_chat( $request ) {
-        // Rate limiting
-        $rate_check = $this->check_rate_limit( 'ai_chat', 20, 5 );
+        if ( Authyo_AI_Chatbot::get_chat_mode() === 'lead_only' ) {
+            return Authyo_ChatLead_Rest_Controller::not_available_error();
+        }
+
+        $rate_check = Authyo_ChatLead_Guard::check( 'ai_chat', $request );
         if ( is_wp_error( $rate_check ) ) {
             return $rate_check;
         }
 
-        $message = sanitize_textarea_field( $request->get_param( 'message' ) );
-        $history = $request->get_param( 'history' );
+        $message = $request->get_param( 'message' );
+        $message = is_string( $message ) ? sanitize_textarea_field( $message ) : '';
 
-        if ( empty( $message ) ) {
+        if ( $message === '' ) {
             return new WP_Error( 'empty_message', __( 'Message cannot be empty.', 'authyo-chatlead' ), array( 'status' => 400 ) );
         }
 
@@ -264,21 +218,7 @@ class Authyo_AI_Rest_Controller {
             return new WP_Error( 'message_too_long', __( 'Message exceeds 2000 character limit.', 'authyo-chatlead' ), array( 'status' => 400 ) );
         }
 
-        // Sanitize history
-        $clean_history = array();
-        if ( is_array( $history ) ) {
-            foreach ( $history as $msg ) {
-                if ( isset( $msg['role'], $msg['content'] ) ) {
-                    $role = sanitize_text_field( $msg['role'] );
-                    if ( in_array( $role, array( 'user', 'assistant' ), true ) ) {
-                        $clean_history[] = array(
-                            'role'    => $role,
-                            'content' => sanitize_textarea_field( $msg['content'] ),
-                        );
-                    }
-                }
-            }
-        }
+        $clean_history = Authyo_AI_Utils::clean_history( $request->get_param( 'history' ) );
 
         // Get the AI provider
         $provider = $this->get_provider();
@@ -338,20 +278,14 @@ class Authyo_AI_Rest_Controller {
      * @return WP_REST_Response
      */
     public function get_sources() {
-        $kb      = new Authyo_AI_Knowledge_Base();
-        $sources = $kb->get_sources();
-        $stats   = $kb->get_stats();
-
         return rest_ensure_response( array(
-            'success'      => true,
-            'sources'      => $sources,
-            'total_chunks' => $kb->get_total_chunks(),
-            'stats'        => $stats,
+            'success' => true,
+            'sources' => ( new Authyo_AI_Knowledge_Base() )->get_sources(),
         ) );
     }
 
     /**
-     * Get all chunks for a specific source.
+     * Get the text of a source, whole and in the pieces the AI gets.
      *
      * @param WP_REST_Request $request The request.
      * @return WP_REST_Response
@@ -365,6 +299,7 @@ class Authyo_AI_Rest_Controller {
         return rest_ensure_response( array(
             'success' => true,
             'chunks'  => $chunks,
+            'text'    => $kb->get_text( $source_id ),
         ) );
     }
 
@@ -375,15 +310,16 @@ class Authyo_AI_Rest_Controller {
      * @return WP_REST_Response|WP_Error
      */
     public function add_text( $request ) {
-        $title   = sanitize_text_field( $request->get_param( 'title' ) );
-        $content = sanitize_textarea_field( $request->get_param( 'content' ) );
+        $title   = Authyo_AI_Utils::clean_text( $request->get_param( 'title' ) );
+        $content = Authyo_AI_Utils::clean_lines( $request->get_param( 'content' ) );
 
         if ( empty( $title ) ) {
             $title = __( 'Text Content', 'authyo-chatlead' );
         }
 
         $kb     = new Authyo_AI_Knowledge_Base();
-        $result = $kb->add_text( $title, $content );
+        $edited = sanitize_text_field( $request->get_param( 'source_id' ) );
+        $result = $kb->add_text( $title, $content, $edited );
 
         if ( is_wp_error( $result ) ) {
             return $result;
@@ -392,11 +328,7 @@ class Authyo_AI_Rest_Controller {
         return rest_ensure_response( array(
             'success'      => true,
             'chunks_added' => $result,
-            'message'      => sprintf(
-                /* translators: %d: number of chunks */
-                __( 'Content added successfully. Created %d chunks.', 'authyo-chatlead' ),
-                $result
-            ),
+            'message'      => $edited ? __( 'The text was saved.', 'authyo-chatlead' ) : __( 'The text was added.', 'authyo-chatlead' ),
         ) );
     }
 
@@ -423,11 +355,7 @@ class Authyo_AI_Rest_Controller {
         return rest_ensure_response( array(
             'success'      => true,
             'chunks_added' => $result,
-            'message'      => sprintf(
-                /* translators: %d: number of chunks */
-                __( 'URL content imported successfully. Created %d chunks.', 'authyo-chatlead' ),
-                $result
-            ),
+            'message'      => __( 'The page was added. Click "Show text" to check what the AI will read.', 'authyo-chatlead' ),
         ) );
     }
 
@@ -443,10 +371,19 @@ class Authyo_AI_Rest_Controller {
         $kb     = new Authyo_AI_Knowledge_Base();
         $result = $kb->delete_source( $source_id );
 
-        return rest_ensure_response( array(
-            'success' => $result !== false,
-            'deleted' => $result,
-        ) );
+        return $this->get_result( false !== $result );
+    }
+
+    /**
+     * Answer for a change in the database. A failure must not look like a success.
+     *
+     * @param bool $done Whether it worked.
+     * @return WP_REST_Response|WP_Error
+     */
+    private function get_result( $done ) {
+        return $done
+            ? rest_ensure_response( array( 'success' => true ) )
+            : new WP_Error( 'db_error', __( 'The change could not be saved in the database. Please try again.', 'authyo-chatlead' ), array( 'status' => 500 ) );
     }
 
     /**
@@ -456,76 +393,7 @@ class Authyo_AI_Rest_Controller {
      */
     public function clear_kb() {
         $kb = new Authyo_AI_Knowledge_Base();
-        $kb->clear_all();
-
-        return rest_ensure_response( array(
-            'success' => true,
-            'message' => __( 'Knowledge base cleared.', 'authyo-chatlead' ),
-        ) );
-    }
-
-    /**
-     * Export KB as JSON.
-     *
-     * @return WP_REST_Response
-     */
-    public function export_kb() {
-        $kb      = new Authyo_AI_Knowledge_Base();
-        $sources = $kb->get_sources();
-        $export  = array();
-
-        foreach ( $sources as $source ) {
-            $chunks = $kb->get_chunks_by_source( $source['source_id'] );
-            $content = '';
-            foreach ( $chunks as $chunk ) {
-                $content .= $chunk['content'] . "\n\n";
-            }
-            $export[] = array(
-                'title'       => $source['source_title'],
-                'type'        => $source['source_type'],
-                'ref'         => $source['source_ref'],
-                'content'     => trim( $content ),
-            );
-        }
-
-        return rest_ensure_response( array( 'success' => true, 'data' => $export ) );
-    }
-
-    /**
-     * Import KB from JSON.
-     *
-     * @param WP_REST_Request $request The request.
-     * @return WP_REST_Response
-     */
-    public function import_kb( $request ) {
-        $items = $request->get_param( 'data' );
-        if ( ! is_array( $items ) ) {
-            return new WP_Error( 'invalid_data', __( 'Invalid import data.', 'authyo-chatlead' ), array( 'status' => 400 ) );
-        }
-
-        $kb = new Authyo_AI_Knowledge_Base();
-        $imported = 0;
-
-        foreach ( $items as $item ) {
-            $title   = sanitize_text_field( isset( $item['title'] ) ? $item['title'] : 'Imported' );
-            $content = sanitize_textarea_field( isset( $item['content'] ) ? $item['content'] : '' );
-            if ( ! empty( $content ) ) {
-                $result = $kb->add_text( $title, $content );
-                if ( ! is_wp_error( $result ) ) {
-                    $imported++;
-                }
-            }
-        }
-
-        return rest_ensure_response( array(
-            'success'  => true,
-            'imported' => $imported,
-            'message'  => sprintf(
-                /* translators: %d: number of sources imported */
-                __( '%d sources imported successfully.', 'authyo-chatlead' ),
-                $imported
-            ),
-        ) );
+        return $this->get_result( false !== $kb->clear_all() );
     }
 
     /**
@@ -535,14 +403,14 @@ class Authyo_AI_Rest_Controller {
      * @return WP_REST_Response
      */
     public function rate_conversation( $request ) {
-        // Rate limiting: 10 requests per 5 minutes per IP
-        $rate_check = $this->check_rate_limit( 'ai_rate', 10, 5 );
+        $rate_check = Authyo_ChatLead_Guard::check( 'ai_rate', $request );
         if ( is_wp_error( $rate_check ) ) {
             return $rate_check;
         }
 
-        $session_id = sanitize_text_field( $request->get_param( 'session_id' ) );
-        $rating     = (int) $request->get_param( 'rating' );
+        $session_id = $request->get_param( 'session_id' );
+        $session_id = is_string( $session_id ) ? sanitize_text_field( $session_id ) : '';
+        $rating     = $request->get_param( 'rating' );
 
         if ( empty( $session_id ) ) {
             return rest_ensure_response( array( 'success' => false ) );
@@ -561,121 +429,60 @@ class Authyo_AI_Rest_Controller {
      * @return WP_REST_Response
      */
     public function log_conversation( $request ) {
-        // Rate limiting: 30 requests per 5 minutes per IP
-        $rate_check = $this->check_rate_limit( 'ai_log', 30, 5 );
+        $rate_check = Authyo_ChatLead_Guard::check( 'ai_log', $request );
         if ( is_wp_error( $rate_check ) ) {
             return $rate_check;
         }
 
-        $session_id = sanitize_text_field( $request->get_param( 'session_id' ) );
+        $session_id = $request->get_param( 'session_id' );
+        $session_id = is_string( $session_id ) ? sanitize_text_field( $session_id ) : '';
         $messages   = $request->get_param( 'messages' );
 
-        if ( empty( $session_id ) || ! is_array( $messages ) ) {
+        if ( empty( $session_id ) || strlen( $session_id ) > 36 || ! is_array( $messages ) ) {
             return rest_ensure_response( array( 'success' => false ) );
         }
 
-        // Sanitize messages
-        $clean = array();
-        foreach ( $messages as $msg ) {
-            if ( isset( $msg['role'], $msg['content'] ) ) {
-                $clean[] = array(
-                    'role'    => sanitize_text_field( $msg['role'] ),
-                    'content' => sanitize_textarea_field( $msg['content'] ),
-                );
+        // Sanitize messages, and limit how much one visitor can store: the newest 64 KB
+        $clean   = array();
+        $visitor = false;
+        $size    = 0;
+        foreach ( array_reverse( array_slice( $messages, -100 ) ) as $msg ) {
+            if ( is_array( $msg ) && isset( $msg['role'], $msg['content'] ) && is_string( $msg['content'] ) ) {
+                $role    = $msg['role'] === 'user' ? 'user' : 'assistant';
+                $content = mb_substr( Authyo_AI_Utils::clean_lines( $msg['content'] ), 0, 5000 );
+                $size   += strlen( $content );
+                if ( $size > 65536 ) {
+                    break;
+                }
+                $visitor = $visitor || $role === 'user';
+                array_unshift( $clean, array( 'role' => $role, 'content' => $content ) );
             }
         }
 
-        $raw_ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
-        $ip     = function_exists( 'wp_privacy_anonymize_ip' ) ? wp_privacy_anonymize_ip( $raw_ip ) : $raw_ip;
-        $page   = isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '';
+        // The visitor has not written anything, so there is no chat to keep
+        if ( ! $visitor ) {
+            return rest_ensure_response( array( 'success' => false ) );
+        }
+
+        $ip   = wp_privacy_anonymize_ip( Authyo_AI_Utils::get_visitor_ip() );
+        $page = isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_REFERER'] ) ) : '';
+        $page = strlen( $page ) > 500 ? substr( strtok( $page, '?#' ), 0, 500 ) : $page; // Size of the database column
 
         $has_fallback = $request->get_param( 'has_fallback' ) ? 1 : 0;
 
-        $log = new Authyo_AI_Conversation_Log();
-        $log->create_or_update( $session_id, array(
+        $entry = array(
             'messages'      => wp_json_encode( $clean ),
             'visitor_ip'    => $ip,
             'visitor_page'  => $page,
             'message_count' => count( $clean ),
             'has_fallback'  => $has_fallback,
-        ) );
-
-        return rest_ensure_response( array( 'success' => true ) );
-    }
-
-    /**
-     * Send email transcript of conversation.
-     *
-     * @param WP_REST_Request $request The request.
-     * @return WP_REST_Response
-     */
-    public function send_transcript( $request ) {
-        $rate_check = $this->check_rate_limit( 'transcript', 3, 10 );
-        if ( is_wp_error( $rate_check ) ) {
-            return $rate_check;
-        }
-
-        $email      = sanitize_email( $request->get_param( 'email' ) );
-        $session_id = sanitize_text_field( $request->get_param( 'session_id' ) );
-        $messages   = $request->get_param( 'messages' );
-
-        if ( ! is_email( $email ) || ! is_array( $messages ) ) {
-            return rest_ensure_response( array( 'success' => false ) );
-        }
-
-        // Security: only allow sending transcript to an email that appears in the
-        // conversation messages (i.e. the visitor's own verified email), or to the
-        // site admin email. This prevents abuse as an email relay to arbitrary addresses.
-        $admin_email     = get_option( 'admin_email', '' );
-        $email_in_convo  = false;
-        foreach ( $messages as $msg ) {
-            if ( isset( $msg['content'] ) && stripos( $msg['content'], $email ) !== false ) {
-                $email_in_convo = true;
-                break;
-            }
-        }
-
-        // Also check if this email exists in a logged conversation for this session
-        if ( ! $email_in_convo && ! empty( $session_id ) ) {
-            $log = new Authyo_AI_Conversation_Log();
-            global $wpdb;
-            $table = $wpdb->prefix . 'authyo_ai_conversations';
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-            $convo = $wpdb->get_var( $wpdb->prepare(
-                "SELECT messages FROM {$table} WHERE session_id = %s LIMIT 1",
-                $session_id
-            ) );
-            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            if ( $convo && stripos( $convo, $email ) !== false ) {
-                $email_in_convo = true;
-            }
-        }
-
-        if ( ! $email_in_convo && strcasecmp( $email, $admin_email ) !== 0 ) {
-            return rest_ensure_response( array(
-                'success' => false,
-                'message' => __( 'Transcript can only be sent to your own email address.', 'authyo-chatlead' ),
-            ) );
-        }
-
-        $site_name = get_bloginfo( 'name' );
-        $subject   = sprintf(
-            /* translators: %s: site name */
-            __( 'Chat Transcript from %s', 'authyo-chatlead' ),
-            $site_name
         );
-
-        $body = __( 'Here is your chat conversation:', 'authyo-chatlead' ) . "\n\n";
-        foreach ( $messages as $msg ) {
-            if ( isset( $msg['role'], $msg['content'] ) ) {
-                $role = $msg['role'] === 'user' ? __( 'You', 'authyo-chatlead' ) : $site_name;
-                $body .= $role . ': ' . sanitize_textarea_field( $msg['content'] ) . "\n\n";
-            }
+        $log = new Authyo_AI_Conversation_Log();
+        if ( $request->get_param( 'has_lead' ) && $log->find_lead( $session_id ) ) {
+            $entry['has_lead'] = 1;
         }
-        /* translators: %s: site name */
-        $body .= "---\n" . sprintf( __( 'Sent from %s', 'authyo-chatlead' ), $site_name );
 
-        wp_mail( $email, $subject, $body );
+        $log->create_or_update( $session_id, $entry );
 
         return rest_ensure_response( array( 'success' => true ) );
     }
@@ -717,20 +524,34 @@ class Authyo_AI_Rest_Controller {
             $args['date_to'] = $date_to;
         }
 
+        $rows = array_map( function ( $row ) {
+            $first = '';
+            foreach ( (array) json_decode( $row['messages'], true ) as $message ) {
+                if ( isset( $message['role'], $message['content'] ) && 'user' === $message['role'] ) {
+                    $first = wp_html_excerpt( $message['content'], 120, '...' );
+                    break;
+                }
+            }
+            return array(
+                'id'            => (int) $row['id'],
+                'first'         => $first,
+                'date'          => mysql2date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $row['created_at'] ),
+                'visitor_page'  => $row['visitor_page'],
+                'visitor_ip'    => $row['visitor_ip'],
+                'message_count' => (int) $row['message_count'],
+                'has_fallback'  => (bool) $row['has_fallback'],
+                'has_lead'      => (bool) $row['has_lead'],
+                'rating'        => null === $row['rating'] ? null : (int) $row['rating'],
+            );
+        }, $log->get_conversations( $args ) );
+
         return rest_ensure_response( array(
             'success'       => true,
-            'conversations' => $log->get_conversations( $args ),
+            'conversations' => $rows,
             'total'         => $log->get_total_count( $args ),
-            'stats'         => $log->get_stats(),
         ) );
     }
 
-    /**
-     * Get fallback gap analysis (admin).
-     *
-     * @param WP_REST_Request $request The request.
-     * @return WP_REST_Response
-     */
     /**
      * Get a single conversation detail.
      *
@@ -765,18 +586,15 @@ class Authyo_AI_Rest_Controller {
     public function delete_conversation( $request ) {
         $id  = (int) $request->get_param( 'id' );
         $log = new Authyo_AI_Conversation_Log();
-        $log->delete_conversation( $id );
-
-        return rest_ensure_response( array( 'success' => true ) );
+        return $this->get_result( false !== $log->delete_conversation( $id ) );
     }
 
-    public function get_fallback_gaps( $request ) {
-        $tracker = new Authyo_AI_Fallback_Tracker();
-
-        return rest_ensure_response( array(
-            'success' => true,
-            'gaps'    => $tracker->get_top_gaps( 50 ),
-        ) );
+    /**
+     * Delete a question from the list of unanswered ones, and send the list as it is now.
+     */
+    public function delete_fallback_gap( $request ) {
+        $done = ( new Authyo_AI_Fallback_Tracker() )->delete_question( (int) $request->get_param( 'id' ) );
+        return false === $done ? $this->get_result( false ) : rest_ensure_response( array( 'success' => true ) + Authyo_Module_Analytics::get_gaps() );
     }
 
     /**
@@ -789,7 +607,6 @@ class Authyo_AI_Rest_Controller {
         return rest_ensure_response( array(
             'success'    => true,
             'parameters' => $params->get_all(),
-            'stats'      => $params->get_stats(),
         ) );
     }
 
@@ -802,13 +619,14 @@ class Authyo_AI_Rest_Controller {
     public function add_parameter( $request ) {
         $params = new Authyo_AI_Parameters();
         $result = $params->add( array(
-            'name'              => sanitize_text_field( $request->get_param( 'name' ) ),
-            'value'             => sanitize_textarea_field( $request->get_param( 'value' ) ),
-            'trigger_keywords'  => sanitize_text_field( $request->get_param( 'trigger_keywords' ) ),
-            'response_template' => sanitize_textarea_field( $request->get_param( 'response_template' ) ),
-            'priority'          => absint( $request->get_param( 'priority' ) ),
-            'is_active'         => (int) (bool) $request->get_param( 'is_active' ),
-            'use_ai_formatting' => (int) (bool) $request->get_param( 'use_ai_formatting' ),
+            'name'              => Authyo_AI_Utils::clean_text( $request->get_param( 'name' ) ),
+            'value'             => Authyo_AI_Utils::clean_lines( $request->get_param( 'value' ) ),
+            'trigger_keywords'  => Authyo_AI_Utils::clean_text( $request->get_param( 'trigger_keywords' ) ),
+            'response_template' => Authyo_AI_Utils::clean_lines( $request->get_param( 'response_template' ) ),
+            // Not sent: add() uses its own default, for example "turned on"
+            'priority'          => $request->get_param( 'priority' ),
+            'is_active'         => $request->get_param( 'is_active' ),
+            'use_ai_formatting' => $request->get_param( 'use_ai_formatting' ),
         ) );
 
         if ( is_wp_error( $result ) ) {
@@ -818,7 +636,6 @@ class Authyo_AI_Rest_Controller {
         return rest_ensure_response( array(
             'success' => true,
             'id'      => $result,
-            'message' => __( 'Parameter added successfully.', 'authyo-chatlead' ),
         ) );
     }
 
@@ -832,17 +649,24 @@ class Authyo_AI_Rest_Controller {
         $id     = (int) $request->get_param( 'id' );
         $params = new Authyo_AI_Parameters();
         $data = array();
-        if ( $request->get_param( 'name' ) !== null ) $data['name'] = sanitize_text_field( $request->get_param( 'name' ) );
-        if ( $request->get_param( 'value' ) !== null ) $data['value'] = sanitize_textarea_field( $request->get_param( 'value' ) );
-        if ( $request->get_param( 'trigger_keywords' ) !== null ) $data['trigger_keywords'] = sanitize_text_field( $request->get_param( 'trigger_keywords' ) );
-        if ( $request->get_param( 'response_template' ) !== null ) $data['response_template'] = sanitize_textarea_field( $request->get_param( 'response_template' ) );
+        if ( ! $params->get( $id ) ) {
+            return new WP_Error( 'not_found', __( 'This answer was deleted in another window. Please reload the page.', 'authyo-chatlead' ), array( 'status' => 404 ) );
+        }
+        if ( $request->get_param( 'name' ) !== null ) $data['name'] = Authyo_AI_Utils::clean_text( $request->get_param( 'name' ) );
+        if ( $request->get_param( 'value' ) !== null ) $data['value'] = Authyo_AI_Utils::clean_lines( $request->get_param( 'value' ) );
+        if ( $request->get_param( 'trigger_keywords' ) !== null ) $data['trigger_keywords'] = Authyo_AI_Utils::clean_text( $request->get_param( 'trigger_keywords' ) );
+        if ( $request->get_param( 'response_template' ) !== null ) $data['response_template'] = Authyo_AI_Utils::clean_lines( $request->get_param( 'response_template' ) );
         if ( $request->get_param( 'priority' ) !== null ) $data['priority'] = absint( $request->get_param( 'priority' ) );
         if ( $request->get_param( 'is_active' ) !== null ) $data['is_active'] = (int) (bool) $request->get_param( 'is_active' );
         if ( $request->get_param( 'use_ai_formatting' ) !== null ) $data['use_ai_formatting'] = (int) (bool) $request->get_param( 'use_ai_formatting' );
 
-        $result = $params->update( $id, $data );
+        foreach ( array( 'name', 'value', 'trigger_keywords' ) as $key ) {
+            if ( isset( $data[ $key ] ) && '' === $data[ $key ] ) {
+                return new WP_Error( 'missing_fields', __( 'Please fill in the name, the keywords and the answer.', 'authyo-chatlead' ), array( 'status' => 400 ) );
+            }
+        }
 
-        return rest_ensure_response( array( 'success' => $result ) );
+        return $this->get_result( $params->update( $id, $data ) );
     }
 
     /**
@@ -855,22 +679,7 @@ class Authyo_AI_Rest_Controller {
         $id     = (int) $request->get_param( 'id' );
         $params = new Authyo_AI_Parameters();
 
-        return rest_ensure_response( array(
-            'success' => $params->delete( $id ),
-        ) );
-    }
-
-    /**
-     * Rate limiting per IP.
-     * Delegates to Authyo_AI_Utils for shared implementation.
-     *
-     * @param string $action       Action identifier.
-     * @param int    $max_attempts Max attempts.
-     * @param int    $window       Window in minutes.
-     * @return true|WP_Error
-     */
-    private function check_rate_limit( $action, $max_attempts = 20, $window = 5 ) {
-        return Authyo_AI_Utils::check_rate_limit( $action, $max_attempts, $window );
+        return $this->get_result( $params->delete( $id ) );
     }
 
     /**

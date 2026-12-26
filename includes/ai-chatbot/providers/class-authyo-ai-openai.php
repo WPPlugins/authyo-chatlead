@@ -11,92 +11,44 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-class Authyo_AI_OpenAI extends Authyo_AI_Provider {
+class Authyo_AI_OpenAI extends Authyo_AI_OpenAI_Compatible {
 
-    protected $name = 'OpenAI';
-    protected $slug = 'openai';
+    protected $name          = 'OpenAI';
+    protected $slug          = 'openai';
+    protected $default_model = 'gpt-6-luna';
+    protected $url           = 'https://api.openai.com/v1/chat/completions'; // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- The site owner chooses the provider and uses their own key; the WordPress AI Client needs WordPress 7.0, this plugin supports 5.5
 
-    private $api_base = 'https://api.openai.com/v1';
+    protected $replaced_models = array(
+        'gpt-4o-mini' => 'gpt-6-luna',
+        'gpt-4o' => 'gpt-6-luna',
+        'gpt-4.1-nano' => 'gpt-6-luna',
+        'gpt-4.1-mini' => 'gpt-6-luna',
+        'gpt-4.1' => 'gpt-6-luna',
+    );
 
     /**
-     * Get available OpenAI models.
+     * Get available models. The first one is used when the provider is chosen.
      *
      * @return array
      */
     public function get_available_models() {
         return array(
-            'gpt-4o-mini'  => 'GPT-4o Mini (Fast, affordable)',
-            'gpt-4o'       => 'GPT-4o (Powerful, multimodal)',
-            'gpt-4.1-nano' => 'GPT-4.1 Nano (Fastest, cheapest)',
-            'gpt-4.1-mini' => 'GPT-4.1 Mini (Balanced)',
-            'gpt-4.1'      => 'GPT-4.1 (Most capable)',
+            'gpt-6-luna' => 'GPT-6 Luna (Fast, affordable)',
+            'gpt-6.1-terra' => 'GPT-6.1 Terra (Balanced)',
+            'gpt-6.2-sol' => 'GPT-6.2 Sol (Powerful)',
+            'gpt-6.3-astra' => 'GPT-6.3 Astra (Most capable)',
         );
     }
 
     /**
-     * Send a chat completion request to OpenAI.
-     *
-     * @param array  $messages     Array of message objects.
-     * @param string $system_prompt System prompt with context.
-     * @param array  $options      Additional options.
-     * @return string|WP_Error
+     * These models do not take a temperature. Sol and Astra always think first,
+     * and thinking counts as answer length, so they get extra room.
      */
-    public function chat( $messages, $system_prompt = '', $options = array() ) {
-        if ( ! $this->is_configured() ) {
-            return new WP_Error( 'not_configured', __( 'OpenAI API key is not configured.', 'authyo-chatlead' ) );
-        }
-
-        $model      = ! empty( $this->model ) ? $this->model : 'gpt-4o-mini';
-        $max_tokens = isset( $options['max_tokens'] ) ? (int) $options['max_tokens'] : 1024;
-        $temperature = isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7;
-
-        // Build the messages array for the API
-        $api_messages = array();
-
-        if ( ! empty( $system_prompt ) ) {
-            $api_messages[] = array(
-                'role'    => 'system',
-                'content' => $system_prompt,
-            );
-        }
-
-        foreach ( $messages as $msg ) {
-            $api_messages[] = array(
-                'role'    => sanitize_text_field( $msg['role'] ),
-                'content' => $msg['content'],
-            );
-        }
-
-        $body = array(
-            'model'       => $model,
-            'messages'    => $api_messages,
-            'max_tokens'  => $max_tokens,
-            'temperature' => $temperature,
+    protected function get_model_fields( $max_tokens, $temperature ) {
+        $thinks = in_array( $this->model, array( 'gpt-6.2-sol', 'gpt-6.3-astra' ), true );
+        return array(
+            'max_completion_tokens' => $max_tokens + ( $thinks ? 2048 : 0 ),
+            'reasoning_effort'      => $thinks ? 'low' : 'none',
         );
-
-        $headers = array(
-            'Authorization' => 'Bearer ' . $this->api_key,
-        );
-
-        $response = $this->make_request( $this->api_base . '/chat/completions', $body, $headers );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
-        }
-
-        // Capture token usage from response
-        if ( isset( $response['usage'] ) ) {
-            $this->last_usage = array(
-                'prompt_tokens'     => isset( $response['usage']['prompt_tokens'] ) ? (int) $response['usage']['prompt_tokens'] : 0,
-                'completion_tokens' => isset( $response['usage']['completion_tokens'] ) ? (int) $response['usage']['completion_tokens'] : 0,
-                'total_tokens'      => isset( $response['usage']['total_tokens'] ) ? (int) $response['usage']['total_tokens'] : 0,
-            );
-        }
-
-        if ( isset( $response['choices'][0]['message']['content'] ) ) {
-            return trim( $response['choices'][0]['message']['content'] );
-        }
-
-        return new WP_Error( 'invalid_response', __( 'Unexpected response from OpenAI.', 'authyo-chatlead' ) );
     }
 }

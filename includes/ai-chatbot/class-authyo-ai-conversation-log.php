@@ -48,16 +48,24 @@ class Authyo_AI_Conversation_Log {
      * @return int|false The row ID on success, false on failure.
      */
     public function create_or_update( $session_id, $data ) {
+        // Two first saves at the same moment would create the chat twice
+        $lock = Authyo_AI_Utils::lock( 'authyo_chat_' . $session_id );
+        $id   = $this->save( $session_id, $data );
+        Authyo_AI_Utils::unlock( $lock );
+        return $id;
+    }
+
+    private function save( $session_id, $data ) {
         global $wpdb;
         $table = $this->get_table_name();
 
         $session_id = sanitize_text_field( $session_id );
 
         // Check whether a row for this session already exists.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         $existing_id = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT id FROM {$table} WHERE session_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "SELECT id FROM {$table} WHERE session_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $session_id
             )
         );
@@ -70,15 +78,23 @@ class Authyo_AI_Conversation_Log {
             'visitor_page'  => isset( $data['visitor_page'] ) ? esc_url_raw( $data['visitor_page'] ) : '',
             'message_count' => isset( $data['message_count'] ) ? (int) $data['message_count'] : 0,
             'has_fallback'  => isset( $data['has_fallback'] ) ? (int) (bool) $data['has_fallback'] : 0,
-            'has_lead'      => isset( $data['has_lead'] ) ? (int) (bool) $data['has_lead'] : 0,
-            'lead_id'       => isset( $data['lead_id'] ) && ! is_null( $data['lead_id'] ) ? (int) $data['lead_id'] : null,
             'updated_at'    => $now,
         );
 
-        $formats = array( '%s', '%s', '%s', '%d', '%d', '%d', '%d', '%s' );
+        $formats = array( '%s', '%s', '%s', '%d', '%d', '%s' );
+
+        // Only when given, so a later save does not clear the "lead captured" mark.
+        if ( isset( $data['has_lead'] ) ) {
+            $row['has_lead'] = (int) (bool) $data['has_lead'];
+            $formats[]       = '%d';
+        }
+        if ( isset( $data['lead_id'] ) ) {
+            $row['lead_id'] = (int) $data['lead_id'];
+            $formats[]      = '%d';
+        }
 
         if ( $existing_id ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
             $wpdb->update(
                 $table,
                 $row,
@@ -92,12 +108,24 @@ class Authyo_AI_Conversation_Log {
         $row['session_id'] = $session_id;
         $row['created_at'] = $now;
 
-        $insert_formats   = array_merge( array( '%s', '%s' ), $formats );
+        $insert_formats   = array_merge( $formats, array( '%s', '%s' ) ); // Same order as $row
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
         $result = $wpdb->insert( $table, $row, $insert_formats );
 
         return ( false !== $result ) ? $wpdb->insert_id : false;
+    }
+
+    /**
+     * The lead that was sent in a chat.
+     *
+     * @param string $session_id Session of the browser.
+     * @return int Lead id, or 0.
+     */
+    public function find_lead( $session_id ) {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+        return (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}authyo_chatlead_leads WHERE session_id = %s LIMIT 1", $session_id ) );
     }
 
     /**
@@ -108,8 +136,7 @@ class Authyo_AI_Conversation_Log {
      *
      *     @type int    $page         Page number (1-based). Default 1.
      *     @type int    $per_page     Rows per page. Default 20.
-     *     @type string $search       Search term matched against session_id and
-     *                                visitor_ip (partial match).
+     *     @type string $search       Search in the messages, page address and IP address.
      *     @type int    $has_fallback Filter to rows where has_fallback equals
      *                                this value (0 or 1). Omit to include all.
      *     @type int    $has_lead     Filter to rows where has_lead equals this
@@ -143,10 +170,10 @@ class Authyo_AI_Conversation_Log {
         $values[] = $per_page;
         $values[] = $offset;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed parts only, all values go through prepare()
         $results = $wpdb->get_results(
-            $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
-                "SELECT * FROM {$table}{$where} ORDER BY created_at DESC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->prepare( // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- The placeholders are built together with their values
+                "SELECT * FROM {$table}{$where} ORDER BY created_at DESC LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $values
             ),
             ARRAY_A
@@ -165,10 +192,10 @@ class Authyo_AI_Conversation_Log {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         $row = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT * FROM {$table} WHERE session_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "SELECT * FROM {$table} WHERE session_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 sanitize_text_field( $session_id )
             ),
             ARRAY_A
@@ -192,12 +219,12 @@ class Authyo_AI_Conversation_Log {
         list( $where, $values ) = $this->build_where_clause( $args );
 
         if ( empty( $values ) ) {
-            return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}{$where}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}{$where}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed parts only, all values go through prepare()
         }
 
-        return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Fixed parts only, all values go through prepare()
             $wpdb->prepare(
-                "SELECT COUNT(*) FROM {$table}{$where}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+                "SELECT COUNT(*) FROM {$table}{$where}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- The placeholders are built together with their values
                 $values
             )
         );
@@ -218,9 +245,9 @@ class Authyo_AI_Conversation_Log {
         global $wpdb;
         $table = $this->get_table_name();
 
-        $today = gmdate( 'Y-m-d' );
+        $today = current_time( 'Y-m-d' );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         $row = $wpdb->get_row(
             $wpdb->prepare(
                 "SELECT
@@ -229,7 +256,7 @@ class Authyo_AI_Conversation_Log {
                     SUM( has_fallback = 1 ) AS total_with_fallback,
                     SUM( has_lead = 1 ) AS total_with_leads,
                     COALESCE( AVG( message_count ), 0 ) AS avg_messages_per_conversation
-                 FROM {$table}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                 FROM {$table}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
                 $today
             ),
             ARRAY_A
@@ -265,7 +292,7 @@ class Authyo_AI_Conversation_Log {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->update(
             $table,
             array(
@@ -288,7 +315,7 @@ class Authyo_AI_Conversation_Log {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->delete( $table, array( 'id' => (int) $id ), array( '%d' ) );
     }
 
@@ -304,10 +331,11 @@ class Authyo_AI_Conversation_Log {
 
         $days = max( 1, (int) $days );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
         return $wpdb->query(
             $wpdb->prepare(
-                "DELETE FROM {$table} WHERE created_at < DATE_SUB( NOW(), INTERVAL %d DAY )", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "DELETE FROM {$table} WHERE created_at < DATE_SUB( %s, INTERVAL %d DAY )", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
+                current_time( 'mysql' ),
                 $days
             )
         );
@@ -370,9 +398,10 @@ class Authyo_AI_Conversation_Log {
 
         if ( ! empty( $args['search'] ) ) {
             $search        = '%' . $wpdb->esc_like( sanitize_text_field( $args['search'] ) ) . '%';
-            $conditions[]  = '( session_id LIKE %s OR visitor_ip LIKE %s )';
-            $values[]      = $search;
-            $values[]      = $search;
+            // Texts are stored as JSON, in which é is written as \u00e9
+            $json          = '%' . $wpdb->esc_like( substr( wp_json_encode( sanitize_text_field( $args['search'] ) ), 1, -1 ) ) . '%';
+            $conditions[]  = '( messages LIKE %s OR visitor_page LIKE %s OR visitor_ip LIKE %s )';
+            array_push( $values, $json, $search, $search );
         }
 
         if ( isset( $args['has_fallback'] ) && '' !== $args['has_fallback'] && null !== $args['has_fallback'] ) {
@@ -392,7 +421,8 @@ class Authyo_AI_Conversation_Log {
 
         if ( ! empty( $args['date_to'] ) ) {
             $conditions[] = 'created_at <= %s';
-            $values[]     = sanitize_text_field( $args['date_to'] );
+            $date         = sanitize_text_field( $args['date_to'] );
+            $values[]     = strlen( $date ) === 10 ? $date . ' 23:59:59' : $date;
         }
 
         $where = empty( $conditions ) ? '' : ' WHERE ' . implode( ' AND ', $conditions );

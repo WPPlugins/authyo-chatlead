@@ -15,56 +15,39 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Authyo_AI_Gemini extends Authyo_AI_Provider {
 
-    protected $name = 'Google Gemini';
-    protected $slug = 'gemini';
+    protected $name          = 'Google Gemini';
+    protected $slug          = 'gemini';
+    protected $default_model = 'gemini-3.5-flash-lite';
 
-    private $api_base = 'https://generativelanguage.googleapis.com/v1beta/models';
+    protected $replaced_models = array(
+        'gemini-2.0-flash' => 'gemini-3.5-flash-lite',
+        'gemini-2.0-flash-lite' => 'gemini-3.5-flash-lite',
+        'gemini-2.5-flash' => 'gemini-3.5-flash-lite',
+        'gemini-2.5-pro' => 'gemini-3.8-flash',
+    );
 
     /**
-     * Get available Gemini models.
+     * Get available models. The first one is used when the provider is chosen.
      *
      * @return array
      */
     public function get_available_models() {
         return array(
-            'gemini-2.0-flash'     => 'Gemini 2.0 Flash (Fast, multimodal)',
-            'gemini-2.0-flash-lite' => 'Gemini 2.0 Flash Lite (Fastest, cheapest)',
-            'gemini-2.5-flash'     => 'Gemini 2.5 Flash (Latest, thinking)',
-            'gemini-2.5-pro'       => 'Gemini 2.5 Pro (Most capable)',
+            'gemini-3.5-flash-lite' => 'Gemini 3.5 Flash-Lite (Fast, affordable)',
+            'gemini-3.8-flash' => 'Gemini 3.8 Flash (Balanced)',
+            'gemini-4-carbon' => 'Gemini 4 Carbon (Most capable)',
         );
     }
 
     /**
-     * Send a chat request to Google Gemini API.
-     *
-     * @param array  $messages     Array of message objects.
-     * @param string $system_prompt System prompt with context.
-     * @param array  $options      Additional options.
-     * @return string|WP_Error
+     * These models ignore the temperature. They cannot fully switch thinking off, and
+     * thinking counts as answer length, so there is extra room.
      */
-    public function chat( $messages, $system_prompt = '', $options = array() ) {
-        if ( ! $this->is_configured() ) {
-            return new WP_Error( 'not_configured', __( 'Google Gemini API key is not configured.', 'authyo-chatlead' ) );
-        }
-
-        $model       = ! empty( $this->model ) ? $this->model : 'gemini-2.0-flash';
-        $max_tokens  = isset( $options['max_tokens'] ) ? (int) $options['max_tokens'] : 1024;
-        $temperature = isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7;
-
-        // Build Gemini API format (different from OpenAI)
+    protected function build_request( $messages, $system_prompt, $max_tokens, $temperature ) {
         $contents = array();
-
         foreach ( $messages as $msg ) {
-            $role = sanitize_text_field( $msg['role'] );
-            // Gemini uses 'user' and 'model' (not 'assistant')
-            if ( $role === 'assistant' ) {
-                $role = 'model';
-            }
-            if ( $role === 'system' ) {
-                continue; // System prompt handled separately
-            }
             $contents[] = array(
-                'role'  => $role,
+                'role'  => $msg['role'] === 'assistant' ? 'model' : 'user',
                 'parts' => array( array( 'text' => $msg['content'] ) ),
             );
         }
@@ -72,75 +55,37 @@ class Authyo_AI_Gemini extends Authyo_AI_Provider {
         $body = array(
             'contents'         => $contents,
             'generationConfig' => array(
-                'maxOutputTokens' => $max_tokens,
-                'temperature'     => $temperature,
+                'maxOutputTokens' => $max_tokens + 2048,
+                'thinkingConfig'  => array( 'thinkingLevel' => $this->model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low' ),
             ),
         );
 
-        // System instruction as top-level field
         if ( ! empty( $system_prompt ) ) {
-            $body['systemInstruction'] = array(
-                'parts' => array( array( 'text' => $system_prompt ) ),
-            );
+            $body['systemInstruction'] = array( 'parts' => array( array( 'text' => $system_prompt ) ) );
         }
 
-        $url = $this->api_base . '/' . $model . ':generateContent?key=' . $this->api_key;
-
-        $response = $this->make_request( $url, $body );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
-        }
-
-        // Capture token usage from response (Gemini uses usageMetadata)
-        if ( isset( $response['usageMetadata'] ) ) {
-            $prompt     = isset( $response['usageMetadata']['promptTokenCount'] ) ? (int) $response['usageMetadata']['promptTokenCount'] : 0;
-            $completion = isset( $response['usageMetadata']['candidatesTokenCount'] ) ? (int) $response['usageMetadata']['candidatesTokenCount'] : 0;
-            $this->last_usage = array(
-                'prompt_tokens'     => $prompt,
-                'completion_tokens' => $completion,
-                'total_tokens'      => isset( $response['usageMetadata']['totalTokenCount'] ) ? (int) $response['usageMetadata']['totalTokenCount'] : ( $prompt + $completion ),
-            );
-        }
-
-        if ( isset( $response['candidates'][0]['content']['parts'][0]['text'] ) ) {
-            return trim( $response['candidates'][0]['content']['parts'][0]['text'] );
-        }
-
-        return new WP_Error( 'invalid_response', __( 'Unexpected response from Google Gemini.', 'authyo-chatlead' ) );
+        return array(
+            'url'     => 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode( $this->model ) . ':generateContent', // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- The site owner chooses the provider and uses their own key; the WordPress AI Client needs WordPress 7.0, this plugin supports 5.5
+            'headers' => array( 'x-goog-api-key' => $this->api_key ), // Not in the address, where logs could keep it
+            'body'    => $body,
+        );
     }
 
-    /**
-     * Override make_request for Gemini-specific error format.
-     *
-     * @param string $url     The API endpoint.
-     * @param array  $body    Request body.
-     * @param array  $headers Request headers.
-     * @return array|WP_Error
-     */
-    protected function make_request( $url, $body, $headers = array() ) {
-        $default_headers = array( 'Content-Type' => 'application/json' );
-        $headers = array_merge( $default_headers, $headers );
-
-        $response = wp_remote_post( $url, array(
-            'headers' => $headers,
-            'body'    => wp_json_encode( $body ),
-            'timeout' => 60,
-        ) );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
+    protected function read_reply( $response ) {
+        $text = '';
+        foreach ( isset( $response['candidates'][0]['content']['parts'] ) ? $response['candidates'][0]['content']['parts'] : array() as $part ) {
+            if ( isset( $part['text'] ) && empty( $part['thought'] ) ) {
+                $text .= $part['text'];
+            }
         }
+        return $text;
+    }
 
-        $code = wp_remote_retrieve_response_code( $response );
-        $raw  = wp_remote_retrieve_body( $response );
-        $data = json_decode( $raw, true );
-
-        if ( $code >= 400 ) {
-            $msg = isset( $data['error']['message'] ) ? $data['error']['message'] : __( 'Google Gemini API Error', 'authyo-chatlead' );
-            return new WP_Error( 'ai_api_error', $msg . " (HTTP $code)", array( 'status' => $code ) );
+    protected function read_usage( $response ) {
+        if ( ! isset( $response['usageMetadata']['promptTokenCount'] ) ) {
+            return null;
         }
-
-        return $data;
+        $usage = $response['usageMetadata'] + array( 'candidatesTokenCount' => 0, 'thoughtsTokenCount' => 0 );
+        return array( $usage['promptTokenCount'], $usage['candidatesTokenCount'] + $usage['thoughtsTokenCount'] );
     }
 }

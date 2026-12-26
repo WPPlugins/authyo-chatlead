@@ -13,130 +13,83 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Authyo_AI_Claude extends Authyo_AI_Provider {
 
-    protected $name = 'Claude (Anthropic)';
-    protected $slug = 'claude';
-
-    private $api_base = 'https://api.anthropic.com/v1';
+    protected $name          = 'Claude (Anthropic)';
+    protected $slug          = 'claude';
+    protected $default_model = 'claude-haiku-5-5';
 
     /**
-     * Get available Claude models.
+     * Get available models. The first one is used when the provider is chosen.
      *
      * @return array
      */
     public function get_available_models() {
         return array(
-            'claude-haiku-4-5-20251001' => 'Claude Haiku 4.5 (Fast, affordable)',
-            'claude-sonnet-4-6'         => 'Claude Sonnet 4.6 (Balanced)',
-            'claude-opus-4-6'           => 'Claude Opus 4.6 (Most capable)',
+            'claude-haiku-5-5' => 'Claude Haiku 5.5 (Fast, affordable)',
+            'claude-sonnet-5-6' => 'Claude Sonnet 5.6 (Balanced)',
+            'claude-opus-5-6' => 'Claude Opus 5.6 (Most capable)',
+            'claude-haiku-4-5-20251001' => 'Claude Haiku 4.5 (Older)',
+            'claude-sonnet-4-6' => 'Claude Sonnet 4.6 (Older)',
+            'claude-opus-4-6' => 'Claude Opus 4.6 (Older)',
         );
     }
 
     /**
-     * Send a chat request to Anthropic Messages API.
-     *
-     * @param array  $messages     Array of message objects.
-     * @param string $system_prompt System prompt with context.
-     * @param array  $options      Additional options.
-     * @return string|WP_Error
+     * The 5.x models do not take a temperature. Haiku can answer without thinking first;
+     * the others always think, and thinking counts as answer length, so they get extra room.
      */
-    public function chat( $messages, $system_prompt = '', $options = array() ) {
-        if ( ! $this->is_configured() ) {
-            return new WP_Error( 'not_configured', __( 'Claude API key is not configured.', 'authyo-chatlead' ) );
-        }
-
-        $model      = ! empty( $this->model ) ? $this->model : 'claude-haiku-4-5-20251001';
-        $max_tokens = isset( $options['max_tokens'] ) ? (int) $options['max_tokens'] : 1024;
-        $temperature = isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7;
-
-        // Build messages for Claude API (system prompt is a separate top-level field)
-        $api_messages = array();
-        foreach ( $messages as $msg ) {
-            $role = sanitize_text_field( $msg['role'] );
-            // Claude API only accepts 'user' and 'assistant' roles in messages
-            if ( $role === 'system' ) {
-                continue;
-            }
-            $api_messages[] = array(
-                'role'    => $role,
-                'content' => $msg['content'],
-            );
-        }
-
+    protected function build_request( $messages, $system_prompt, $max_tokens, $temperature ) {
         $body = array(
-            'model'       => $model,
-            'messages'    => $api_messages,
-            'max_tokens'  => $max_tokens,
-            'temperature' => $temperature,
+            'model'      => $this->model,
+            'messages'   => $messages,
+            'max_tokens' => $max_tokens,
         );
+
+        if ( in_array( $this->model, array( 'claude-haiku-4-5-20251001', 'claude-sonnet-4-6', 'claude-opus-4-6' ), true ) ) {
+            $body['temperature'] = min( 1, $temperature ); // Highest value Claude accepts
+        } elseif ( $this->model === 'claude-haiku-5-5' ) {
+            $body['thinking'] = array( 'type' => 'disabled' );
+        } else {
+            $body['output_config'] = array( 'effort' => 'low' );
+            $body['max_tokens']   += 2048;
+        }
 
         if ( ! empty( $system_prompt ) ) {
             $body['system'] = $system_prompt;
         }
 
-        $headers = array(
-            'x-api-key'         => $this->api_key,
-            'anthropic-version' => '2023-06-01',
+        return array(
+            'url'     => 'https://api.anthropic.com/v1/messages', // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- The site owner chooses the provider and uses their own key; the WordPress AI Client needs WordPress 7.0, this plugin supports 5.5
+            'headers' => array(
+                'x-api-key'         => $this->api_key,
+                'anthropic-version' => '2023-06-01',
+            ),
+            'body'    => $body,
         );
-
-        $response = $this->make_request( $this->api_base . '/messages', $body, $headers );
-
-        if ( is_wp_error( $response ) ) {
-            return $response;
-        }
-
-        // Capture token usage from response (Claude uses input_tokens/output_tokens)
-        if ( isset( $response['usage'] ) ) {
-            $prompt     = isset( $response['usage']['input_tokens'] ) ? (int) $response['usage']['input_tokens'] : 0;
-            $completion = isset( $response['usage']['output_tokens'] ) ? (int) $response['usage']['output_tokens'] : 0;
-            $this->last_usage = array(
-                'prompt_tokens'     => $prompt,
-                'completion_tokens' => $completion,
-                'total_tokens'      => $prompt + $completion,
-            );
-        }
-
-        // Claude returns content as an array of content blocks
-        if ( isset( $response['content'][0]['text'] ) ) {
-            return trim( $response['content'][0]['text'] );
-        }
-
-        return new WP_Error( 'invalid_response', __( 'Unexpected response from Claude.', 'authyo-chatlead' ) );
     }
 
-    /**
-     * Override make_request for Claude-specific error format.
-     *
-     * @param string $url     The API endpoint.
-     * @param array  $body    Request body.
-     * @param array  $headers Request headers.
-     * @return array|WP_Error
-     */
-    protected function make_request( $url, $body, $headers = array() ) {
-        $default_headers = array(
-            'Content-Type' => 'application/json',
-        );
-        $headers = array_merge( $default_headers, $headers );
+    protected function read_reply( $response ) {
+        return $this->join_text( isset( $response['content'] ) ? $response['content'] : '' );
+    }
 
-        $response = wp_remote_post( $url, array(
-            'headers' => $headers,
-            'body'    => wp_json_encode( $body ),
-            'timeout' => 60,
-        ) );
+    protected function read_usage( $response ) {
+        return isset( $response['usage']['input_tokens'], $response['usage']['output_tokens'] )
+            ? array( $response['usage']['input_tokens'], $response['usage']['output_tokens'] )
+            : null;
+    }
 
-        if ( is_wp_error( $response ) ) {
-            return $response;
+    public function can_stream() {
+        return true;
+    }
+
+    public function read_stream_event( $event ) {
+        $type = isset( $event['type'] ) ? $event['type'] : '';
+        if ( $type === 'message_start' && isset( $event['message'] ) ) {
+            $this->set_usage( $this->read_usage( $event['message'] ) );
+        } elseif ( $type === 'message_delta' && isset( $event['usage']['output_tokens'] ) ) {
+            $this->set_usage( array( $this->last_usage ? $this->last_usage['prompt_tokens'] : 0, $event['usage']['output_tokens'] ) );
+        } elseif ( $type === 'content_block_delta' && isset( $event['delta']['text'] ) ) {
+            return $event['delta']['text'];
         }
-
-        $code = wp_remote_retrieve_response_code( $response );
-        $raw  = wp_remote_retrieve_body( $response );
-        $data = json_decode( $raw, true );
-
-        if ( $code >= 400 ) {
-            // Claude error format: { "error": { "type": "...", "message": "..." } }
-            $msg = isset( $data['error']['message'] ) ? $data['error']['message'] : __( 'Claude API Error', 'authyo-chatlead' );
-            return new WP_Error( 'ai_api_error', $msg . " (HTTP $code)", array( 'status' => $code ) );
-        }
-
-        return $data;
+        return '';
     }
 }

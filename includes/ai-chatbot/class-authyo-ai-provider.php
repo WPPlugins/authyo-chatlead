@@ -44,6 +44,20 @@ abstract class Authyo_AI_Provider {
     protected $model;
 
     /**
+     * Model used when none is chosen.
+     *
+     * @var string
+     */
+    protected $default_model = '';
+
+    /**
+     * Models the provider has switched off (or soon will) => the model to use instead.
+     *
+     * @var array
+     */
+    protected $replaced_models = array();
+
+    /**
      * Token usage from the last API call.
      *
      * Set by concrete providers after a successful chat() call.
@@ -70,16 +84,10 @@ abstract class Authyo_AI_Provider {
      */
     public function __construct( $api_key = '', $model = '' ) {
         $this->api_key = $api_key;
-        $this->model   = $model;
-    }
-
-    /**
-     * Get provider display name.
-     *
-     * @return string
-     */
-    public function get_name() {
-        return $this->name;
+        $this->model   = $model ? $model : $this->default_model;
+        if ( isset( $this->replaced_models[ $this->model ] ) ) {
+            $this->model = $this->replaced_models[ $this->model ];
+        }
     }
 
     /**
@@ -108,14 +116,147 @@ abstract class Authyo_AI_Provider {
     abstract public function get_available_models();
 
     /**
-     * Send a chat completion request.
+     * Build the API request for a chat.
      *
-     * @param array  $messages    Array of message objects [{role, content}, ...].
+     * @param array  $messages      Array of message objects [{role, content}, ...].
      * @param string $system_prompt The system prompt with knowledge base context.
-     * @param array  $options     Additional options (max_tokens, temperature).
+     * @param int    $max_tokens    Longest answer, in tokens.
+     * @param float  $temperature   Temperature from the settings.
+     * @return array { url, headers, body }
+     */
+    abstract protected function build_request( $messages, $system_prompt, $max_tokens, $temperature );
+
+    /**
+     * Get the answer text from an API response.
+     *
+     * @param array $response Decoded response.
+     * @return string Empty if there is no text.
+     */
+    abstract protected function read_reply( $response );
+
+    /**
+     * Get the token counts from an API response.
+     *
+     * @param array $response Decoded response.
+     * @return array|null [ prompt tokens, completion tokens ] or null.
+     */
+    abstract protected function read_usage( $response );
+
+    /**
+     * Send a chat request.
+     *
+     * @param array  $messages      Array of message objects [{role, content}, ...].
+     * @param string $system_prompt The system prompt with knowledge base context.
+     * @param array  $options       Additional options (max_tokens, temperature).
      * @return string|WP_Error The assistant's reply text, or WP_Error on failure.
      */
-    abstract public function chat( $messages, $system_prompt = '', $options = array() );
+    public function chat( $messages, $system_prompt = '', $options = array() ) {
+        $this->last_usage = null;
+        $request          = $this->get_request( $messages, $system_prompt, $options );
+        if ( is_wp_error( $request ) ) {
+            return $request;
+        }
+
+        $response = $this->make_request( $request['url'], $request['body'], $request['headers'] );
+        if ( is_wp_error( $response ) ) {
+            return $response;
+        }
+
+        $this->set_usage( $this->read_usage( $response ) );
+
+        $reply = trim( $this->read_reply( $response ) );
+        if ( $reply === '' ) {
+            /* translators: %s: AI provider name */
+            return new WP_Error( 'invalid_response', sprintf( __( 'Unexpected response from %s.', 'authyo-chatlead' ), $this->name ) );
+        }
+        return $reply;
+    }
+
+    /**
+     * Whether answers can be streamed word by word.
+     *
+     * @return bool
+     */
+    public function can_stream() {
+        return false;
+    }
+
+    /**
+     * Build the request for a streamed answer.
+     *
+     * @param array  $messages      Same as chat().
+     * @param string $system_prompt Same as chat().
+     * @param array  $options       Same as chat().
+     * @return array|WP_Error { url, headers, body }
+     */
+    public function get_stream_request( $messages, $system_prompt, $options ) {
+        $this->last_usage = null;
+        $request          = $this->get_request( $messages, $system_prompt, $options );
+        if ( ! is_wp_error( $request ) ) {
+            $request['body']['stream'] = true;
+        }
+        return $request;
+    }
+
+    /**
+     * Read one event of a streamed answer. Also collects the token counts.
+     *
+     * @param array $event Decoded event.
+     * @return string New text, may be empty.
+     */
+    public function read_stream_event( $event ) {
+        return '';
+    }
+
+    /**
+     * Check the key and build the request with the given options.
+     */
+    private function get_request( $messages, $system_prompt, $options ) {
+        if ( ! $this->is_configured() ) {
+            /* translators: %s: AI provider name */
+            return new WP_Error( 'not_configured', sprintf( __( '%s API key is not configured.', 'authyo-chatlead' ), $this->name ) );
+        }
+        return $this->build_request(
+            $messages,
+            $system_prompt,
+            isset( $options['max_tokens'] ) ? max( 1, (int) $options['max_tokens'] ) : 1024,
+            isset( $options['temperature'] ) ? (float) $options['temperature'] : 0.7
+        );
+    }
+
+    /**
+     * Store token counts for get_last_usage().
+     *
+     * @param array|null $tokens [ prompt tokens, completion tokens ]
+     */
+    protected function set_usage( $tokens ) {
+        if ( $tokens ) {
+            $this->last_usage = array(
+                'prompt_tokens'     => (int) $tokens[0],
+                'completion_tokens' => (int) $tokens[1],
+                'total_tokens'      => (int) $tokens[0] + (int) $tokens[1],
+            );
+        }
+    }
+
+    /**
+     * Join the text blocks of an answer, leaving out the model's reasoning.
+     *
+     * @param mixed $content A string, or a list of { type, text } blocks.
+     * @return string
+     */
+    protected function join_text( $content ) {
+        if ( is_string( $content ) ) {
+            return $content;
+        }
+        $text = '';
+        foreach ( is_array( $content ) ? $content : array() as $block ) {
+            if ( isset( $block['type'], $block['text'] ) && $block['type'] === 'text' && is_string( $block['text'] ) ) {
+                $text .= $block['text'];
+            }
+        }
+        return $text;
+    }
 
     /**
      * Validate that the API key is set and non-empty.
@@ -155,10 +296,26 @@ abstract class Authyo_AI_Provider {
         $data = json_decode( $raw, true );
 
         if ( $code >= 400 ) {
-            $msg = isset( $data['error']['message'] ) ? $data['error']['message'] : __( 'AI API Error', 'authyo-chatlead' );
-            return new WP_Error( 'ai_api_error', $msg . " (HTTP $code)", array( 'status' => $code ) );
+            return $this->read_error( $code, $data );
         }
 
-        return $data;
+        return is_array( $data ) ? $data : array();
+    }
+
+    /**
+     * The reason a provider gives for an error.
+     *
+     * @param int   $code HTTP status.
+     * @param mixed $data Decoded answer.
+     * @return WP_Error
+     */
+    public function read_error( $code, $data ) {
+        // Most providers use error.message, some only message
+        $msg = isset( $data['error']['message'] ) ? $data['error']['message'] : ( isset( $data['message'] ) ? $data['message'] : '' );
+        if ( ! is_string( $msg ) || $msg === '' ) {
+            /* translators: %s: AI provider name */
+            $msg = sprintf( __( '%s API error', 'authyo-chatlead' ), $this->name );
+        }
+        return new WP_Error( 'ai_api_error', $msg . " (HTTP $code)", array( 'status' => $code ) );
     }
 }

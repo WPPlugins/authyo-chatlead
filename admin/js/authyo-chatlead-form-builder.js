@@ -1,331 +1,247 @@
+/**
+ * Form Builder: the questions of the lead form.
+ */
 (function ($) {
     'use strict';
 
-    // Escape string for safe use in HTML
-    function escHtml(s) { return $('<div>').text(String(s || '')).html(); }
-    // Escape string for safe use in HTML attributes
-    function escAttr(s) { return $('<div>').text(String(s || '')).html().replace(/"/g, '&quot;'); }
+    var P = window.authyoFormBuilder;
+    var T = P.i18n;
+    var fields = P.config.fields;
+    var undo = null; // The questions before the last removal or reset
+    var saved;
+    var nextId = 0;
+    var $list;
 
-    const FormBuilder = {
-        fields: [],
-        successMessage: '',
-        availableFieldTypes: [
-            { type: 'text', label: 'Name', placeholder: 'Your Name', icon: '👤' },
-            { type: 'email', label: 'Email', placeholder: 'your@email.com', icon: '📧' },
-            { type: 'text', label: 'Phone', placeholder: 'Your Phone', icon: '📱' },
-            { type: 'textarea', label: 'Message', placeholder: 'How can we help?', icon: '💬' },
-            { type: 'number', label: 'Number', placeholder: 'Enter number', icon: '🔢' },
-            { type: 'textarea', label: 'Address', placeholder: 'Your Address', icon: '📍' }
-        ],
+    function say(text, name) {
+        return text.replace('%s', function () { return name; });
+    }
 
-        init: function () {
-            this.loadConfig();
-            this.bindEvents();
-            this.initDragAndDrop();
-        },
+    // Email and phone answers can be verified with a code
+    function canVerify(field) {
+        return field.type === 'email' || field.type === 'tel' || /phone|mobile|tel[eéè][fp]on|^tel\b|telemóvel|móvil|movil|celular|cellulare|handy|puhelin|телефон|τηλέφωνο|फ़ोन|फोन|मोबाइल|ફોન|મોબાઇલ|ফোন|هاتف|جوال|טלפון|điện thoại|電話|电话|전화|โทรศัพท์/i.test(field.label);
+    }
 
-        loadConfig: function () {
-            $.ajax({
-                url: authyoChatLeadAdminParams.restUrl + 'form-config',
-                method: 'GET',
-                beforeSend: (xhr) => xhr.setRequestHeader('X-WP-Nonce', authyoChatLeadAdminParams.nonce),
-                success: (response) => {
-                    this.fields = response.fields || [];
-                    this.successMessage = response.success_message || '';
-                    this.render();
-                },
-                error: () => {
-                    this.showMessage('Failed to load configuration', 'error');
-                }
+    function current() {
+        return JSON.stringify([fields, $('#authyo-success-message').val()]);
+    }
+
+    function changed() {
+        $('.authyo-unsaved').prop('hidden', current() === saved);
+        if (current() !== saved) status('');
+    }
+
+    function status(text, isError) {
+        $('#authyo-builder-status').text(text).toggleClass('authyo-error', !!isError);
+    }
+
+    function setUndo(before) {
+        undo = before;
+        $('#authyo-builder-undo').prop('hidden', !before);
+    }
+
+    // ===== One question =====
+
+    function textField(field, key, options) {
+        var id = 'authyo-q-' + (++nextId);
+        var $input = $(options.rows ? '<textarea class="large-text">' : '<input type="text" class="regular-text">')
+            .attr({ id: id, rows: options.rows }).val(field[key] || '').on('input', function () {
+                field[key] = this.value;
+                if (options.after) options.after();
+                changed();
             });
-        },
-
-        render: function () {
-            const $list = $('#authyo-chatlead-field-list');
-            $list.empty();
-
-            if (this.fields.length === 0) {
-                $list.html(`
-                    <div class="authyo-chatlead-empty-state">
-                        <div class="authyo-chatlead-empty-state-icon">📝</div>
-                        <p>No fields configured yet. Add fields from the right panel.</p>
-                    </div>
-                `);
-            } else {
-                this.fields.forEach((field, index) => {
-                    const icon = this.getFieldIcon(field);
-                    const showOtpToggle = field.type === 'email' || field.label.toLowerCase().includes('phone');
-                    const html = `
-                        <li class="authyo-chatlead-field-item" data-index="${index}">
-                            <div class="authyo-chatlead-field-item-header">
-                                <div class="authyo-chatlead-field-item-title">
-                                    <span class="authyo-chatlead-drag-handle">⋮⋮</span>
-                                    <span>${escHtml(icon)} ${escHtml(field.label)}</span>
-                                </div>
-                                <div class="authyo-chatlead-field-item-actions">
-                                    <label class="authyo-chatlead-field-toggle">
-                                        <input type="checkbox" class="authyo-chatlead-field-enabled" ${field.enabled !== false ? 'checked' : ''}>
-                                        <span class="authyo-chatlead-toggle-slider"></span>
-                                    </label>
-                                    <button class="authyo-chatlead-field-remove" data-index="${index}">✕</button>
-                                </div>
-                            </div>
-                            <div class="authyo-chatlead-field-details">
-                                <div>
-                                    <label style="display:block; font-size:12px; margin-bottom:3px;">Label</label>
-                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-label" value="${escAttr(field.label)}" placeholder="Field Label">
-                                </div>
-                                <div>
-                                    <label style="display:block; font-size:12px; margin-bottom:3px;">Placeholder</label>
-                                    <input type="text" class="authyo-chatlead-field-input authyo-chatlead-field-placeholder" value="${escAttr(field.placeholder)}" placeholder="Placeholder text">
-                                </div>
-                                <div class="authyo-chatlead-field-checkbox">
-                                    <input type="checkbox" class="authyo-chatlead-field-required" ${field.required ? 'checked' : ''}>
-                                    <label>Required</label>
-                                </div>
-                                ${showOtpToggle ? `
-                                <div class="authyo-chatlead-field-checkbox">
-                                    <input type="checkbox" class="authyo-chatlead-field-verify-otp" ${field.verify_otp !== false ? 'checked' : ''}>
-                                    <label>Verify OTP</label>
-                                </div>
-                                ` : '<div></div>'}
-                                <div style="grid-column: span 2;">
-                                    <label style="display:block; font-size:12px; margin-bottom:3px;">Bot Prompt (Question)</label>
-                                    <textarea class="authyo-chatlead-field-input authyo-chatlead-field-bot-message" rows="2" placeholder="What the bot will ask user...">${escHtml(field.bot_message || '')}</textarea>
-                                    <p style="font-size:10px; color:#666; margin:2px 0 0 0;">Leave empty to use default prompt.</p>
-                                </div>
-                                <div>
-                                    <label style="display:block; font-size:12px; margin-bottom:3px;">Type</label>
-                                    <select class="authyo-chatlead-field-input authyo-chatlead-field-type">
-                                        <option value="text" ${field.type === 'text' ? 'selected' : ''}>Text</option>
-                                        <option value="email" ${field.type === 'email' ? 'selected' : ''}>Email</option>
-                                        <option value="textarea" ${field.type === 'textarea' ? 'selected' : ''}>Textarea</option>
-                                        <option value="number" ${field.type === 'number' ? 'selected' : ''}>Number</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </li>
-                    `;
-                    $list.append(html);
-                });
-            }
-
-            // Render Form Settings Section
-            const $builder = $('#authyo-chatlead-form-builder');
-            $('#authyo-chatlead-form-settings').remove(); // Clear existing
-            $builder.after(`
-                <div id="authyo-chatlead-form-settings" class="authyo-chatlead-form-settings-panel" style="margin-top:20px; padding:20px; background:white; border-radius:8px; box-shadow:0 2px 4px rgba(0,0,0,0.1);">
-                    <h3 style="margin-top:0;">Form Settings</h3>
-                    <div style="margin-bottom:15px;">
-                        <label style="display:block; font-weight:bold; margin-bottom:5px;">Success Message</label>
-                        <textarea id="authyo-chatlead-success-message" class="authyo-chatlead-field-input" rows="3" style="width:100%; box-sizing:border-box;" placeholder="Enter message to show after form submission...">${escHtml(this.successMessage)}</textarea>
-                        <p class="description">This message will be shown to the user once they complete all fields.</p>
-                    </div>
-                </div>
-            `);
-
-            this.bindFieldEvents();
-        },
-
-        getFieldIcon: function (field) {
-            const label = field.label.toLowerCase();
-            if (label.includes('name')) return '👤';
-            if (label.includes('email')) return '📧';
-            if (label.includes('phone')) return '📱';
-            if (label.includes('message')) return '💬';
-            if (label.includes('address')) return '📍';
-            if (field.type === 'number') return '🔢';
-            return '📝';
-        },
-
-        bindEvents: function () {
-            // Add field buttons
-            $('.authyo-chatlead-add-field-btn').on('click', (e) => {
-                const type = $(e.currentTarget).data('type');
-                this.addField(type);
-            });
-
-            // Save button
-            $('#authyo-chatlead-save-config').on('click', () => {
-                this.saveConfig();
-            });
-
-            // Reset button
-            $('#authyo-chatlead-reset-config').on('click', () => {
-                if (confirm('Are you sure you want to reset to default configuration?')) {
-                    this.resetConfig();
-                }
-            });
-        },
-
-        bindFieldEvents: function () {
-            // Remove field
-            $('.authyo-chatlead-field-remove').off('click').on('click', (e) => {
-                const index = $(e.currentTarget).data('index');
-                this.removeField(index);
-            });
-
-            // Update field on input change
-            $('.authyo-chatlead-field-label, .authyo-chatlead-field-placeholder, .authyo-chatlead-field-type, .authyo-chatlead-field-bot-message').off('input change').on('input change', (e) => {
-                this.updateFieldFromDOM();
-            });
-
-            // Update required checkbox
-            $('.authyo-chatlead-field-required, .authyo-chatlead-field-enabled, .authyo-chatlead-field-verify-otp').off('change').on('change', () => {
-                this.updateFieldFromDOM();
-            });
-
-            // Update success message
-            $('#authyo-chatlead-success-message').off('input').on('input', (e) => {
-                this.successMessage = $(e.target).val();
-            });
-        },
-
-        updateFieldFromDOM: function () {
-            this.fields = [];
-            $('.authyo-chatlead-field-item').each((index, item) => {
-                const $item = $(item);
-                const field = {
-                    type: $item.find('.authyo-chatlead-field-type').val(),
-                    label: $item.find('.authyo-chatlead-field-label').val(),
-                    placeholder: $item.find('.authyo-chatlead-field-placeholder').val(),
-                    bot_message: $item.find('.authyo-chatlead-field-bot-message').val(),
-                    required: $item.find('.authyo-chatlead-field-required').is(':checked'),
-                    enabled: $item.find('.authyo-chatlead-field-enabled').is(':checked'),
-                    verify_otp: $item.find('.authyo-chatlead-field-verify-otp').length ? $item.find('.authyo-chatlead-field-verify-otp').is(':checked') : true
-                };
-                this.fields.push(field);
-            });
-            // Update success message from DOM too to be safe
-            this.successMessage = $('#authyo-chatlead-success-message').val();
-        },
-
-        addField: function (typeIndex) {
-            const fieldTemplate = this.availableFieldTypes[typeIndex];
-            const newField = {
-                type: fieldTemplate.type,
-                label: fieldTemplate.label,
-                placeholder: fieldTemplate.placeholder,
-                bot_message: '',
-                required: false,
-                enabled: true
-            };
-            this.fields.push(newField);
-            this.render();
-        },
-
-        removeField: function (index) {
-            this.fields.splice(index, 1);
-            this.render();
-        },
-
-        initDragAndDrop: function () {
-            const list = document.getElementById('authyo-chatlead-field-list');
-            if (!list) return;
-
-            let draggedItem = null;
-
-            $(document).on('dragstart', '.authyo-chatlead-field-item', function (e) {
-                draggedItem = this;
-                $(this).addClass('authyo-chatlead-dragging');
-                e.originalEvent.dataTransfer.effectAllowed = 'move';
-            });
-
-            $(document).on('dragend', '.authyo-chatlead-field-item', function () {
-                $(this).removeClass('authyo-chatlead-dragging');
-            });
-
-            $(document).on('dragover', '.authyo-chatlead-field-item', function (e) {
-                e.preventDefault();
-                e.originalEvent.dataTransfer.dropEffect = 'move';
-
-                if (draggedItem !== this) {
-                    const rect = this.getBoundingClientRect();
-                    const midpoint = rect.top + rect.height / 2;
-                    if (e.originalEvent.clientY < midpoint) {
-                        $(this).before(draggedItem);
-                    } else {
-                        $(this).after(draggedItem);
-                    }
-                }
-            });
-
-            $(document).on('drop', '.authyo-chatlead-field-item', function (e) {
-                e.preventDefault();
-                FormBuilder.updateFieldFromDOM();
-            });
-
-            // Make items draggable
-            $(document).on('mouseenter', '.authyo-chatlead-field-item', function () {
-                $(this).attr('draggable', 'true');
-            });
-        },
-
-        saveConfig: function () {
-            this.updateFieldFromDOM();
-
-            // Filter only enabled fields for saving
-            const enabledFields = this.fields.filter(f => f.enabled !== false).map(f => ({
-                type: f.type,
-                label: f.label,
-                placeholder: f.placeholder,
-                bot_message: f.bot_message,
-                required: f.required,
-                verify_otp: f.verify_otp !== false
-            }));
-
-            $('#authyo-chatlead-save-config').prop('disabled', true).text('Saving...');
-
-            $.ajax({
-                url: authyoChatLeadAdminParams.restUrl + 'form-config',
-                method: 'POST',
-                beforeSend: (xhr) => xhr.setRequestHeader('X-WP-Nonce', authyoChatLeadAdminParams.nonce),
-                data: JSON.stringify({
-                    fields: enabledFields,
-                    success_message: this.successMessage
-                }),
-                contentType: 'application/json',
-                success: () => {
-                    this.showMessage('Configuration saved successfully!', 'success');
-                    $('#authyo-chatlead-save-config').prop('disabled', false).text('Save Configuration');
-                },
-                error: () => {
-                    this.showMessage('Failed to save configuration', 'error');
-                    $('#authyo-chatlead-save-config').prop('disabled', false).text('Save Configuration');
-                }
-            });
-        },
-
-        resetConfig: function () {
-            $.ajax({
-                url: authyoChatLeadAdminParams.restUrl + 'form-config',
-                method: 'POST',
-                beforeSend: (xhr) => xhr.setRequestHeader('X-WP-Nonce', authyoChatLeadAdminParams.nonce),
-                data: JSON.stringify({ fields: [], success_message: '' }),
-                contentType: 'application/json',
-                success: () => {
-                    this.loadConfig();
-                    this.showMessage('Configuration reset to default', 'success');
-                },
-                error: () => {
-                    this.showMessage('Failed to reset configuration', 'error');
-                }
-            });
-        },
-
-        showMessage: function (message, type) {
-            const $msg = $('#authyo-chatlead-status-message');
-            $msg.removeClass('success error').addClass(type).text(message).addClass('show');
-            setTimeout(() => {
-                $msg.removeClass('show');
-            }, 5000);
+        var $wrap = $('<p>').append($('<label>').attr('for', id).text(T[key === 'label' ? 'name' : key]), $input);
+        if (options.hint) {
+            $input.attr('aria-describedby', id + '-hint');
+            $wrap.append($('<span class="description">').attr('id', id + '-hint').text(options.hint));
         }
-    };
+        return $wrap;
+    }
 
-    $(document).ready(() => {
-        if ($('#authyo-chatlead-form-builder').length) {
-            FormBuilder.init();
+    function checkbox(field, key, text, after) {
+        return $('<label class="authyo-question-check">').append(
+            $('<input type="checkbox">').attr('data-key', key).prop('checked', !!field[key]).on('change', function () {
+                field[key] = this.checked;
+                if (after) after();
+                changed();
+            }), document.createTextNode(' ' + text));
+    }
+
+    function button(icon, key, field, action) {
+        return $('<button type="button" class="button">').attr('data-action', key)
+            .append($('<span aria-hidden="true">').addClass('dashicons dashicons-' + icon))
+            .on('click', function () { action(fields.indexOf(field)); });
+    }
+
+    function buildQuestion(field) {
+        var $item = $('<li class="authyo-question">');
+        var $title = $('<strong class="authyo-question-title">');
+        var $otp;
+        var id = 'authyo-q-' + (++nextId);
+
+        function refresh() {
+            var name = field.label || T.name;
+            $title.text(name);
+            $item.toggleClass('off', !field.enabled);
+            if ($otp) $otp.prop('hidden', !canVerify(field));
+            $item.find('[data-action]').each(function () {
+                var text = say(T[$(this).attr('data-action')], name);
+                $(this).attr({ 'aria-label': text, title: text });
+            });
         }
+
+        var $type = $('<select>').attr('id', id);
+        $.each(P.types, function (value, name) { $type.append($('<option>').val(value).text(name)); });
+        // Keep a kind that cannot be chosen here
+        if (!P.types[field.type]) $type.append($('<option>').val(field.type).text(field.type));
+        $type.val(field.type).on('change', function () {
+            field.type = this.value;
+            refresh();
+            changed();
+        });
+        $otp = checkbox(field, 'verify_otp', T.otp);
+
+        $item.append(
+            $('<div class="authyo-question-head">').append(
+                $('<span class="authyo-question-handle dashicons dashicons-menu" aria-hidden="true">').attr('draggable', 'true'),
+                $title,
+                checkbox(field, 'enabled', T.on, refresh),
+                button('arrow-up-alt2', 'up', field, function (i) { move(i, i - 1, 'up'); }),
+                button('arrow-down-alt2', 'down', field, function (i) { move(i, i + 1, 'down'); }),
+                button('trash', 'remove', field, remove)),
+            $('<div class="authyo-question-body">').append(
+                textField(field, 'bot_message', { rows: 2, hint: T.bot_hint }),
+                $('<div class="authyo-question-row">').append(
+                    textField(field, 'label', { after: refresh, hint: field.type === 'tel' ? '' : T[field.role + '_hint'] }),
+                    textField(field, 'placeholder', {}),
+                    $('<p>').append($('<label>').attr('for', id).text(T.type), $type)),
+                $('<div class="authyo-question-checks">').append(checkbox(field, 'required', T.required), $otp)));
+        refresh();
+        return $item.data('field', field);
+    }
+
+    // ===== The list =====
+
+    function render() {
+        $list.empty().append(fields.map(buildQuestion));
+        $list.find('[data-action=up]').first().prop('disabled', true);
+        $list.find('[data-action=down]').last().prop('disabled', true);
+        changed();
+    }
+
+    function move(from, to, action) {
+        if (to < 0 || to >= fields.length) return;
+        fields.splice(to, 0, fields.splice(from, 1)[0]);
+        setUndo(null);
+        render();
+        // Stay on the same question, so the button can be pressed again
+        var $button = $list.children().eq(to).find('[data-action=' + action + ']');
+        ($button.prop('disabled') ? $button.siblings('[data-action=up], [data-action=down]') : $button).first().trigger('focus');
+    }
+
+    function remove(index) {
+        var before = fields.slice();
+        var name = fields[index].label || T.name;
+        fields.splice(index, 1);
+        setUndo(before);
+        render();
+        status(say(T.removed, name));
+        $('#authyo-builder-undo').trigger('focus');
+    }
+
+    function normalize(field) {
+        return {
+            type: field.type || 'text',
+            role: field.role || '',
+            label: field.label || '',
+            placeholder: field.placeholder || '',
+            bot_message: field.bot_message || '',
+            required: !!field.required,
+            verify_otp: field.verify_otp !== false,
+            enabled: field.enabled !== false
+        };
+    }
+
+    function initDrag() {
+        var dragged = null;
+        $list.on('dragstart', '.authyo-question-handle', function (e) {
+            dragged = $(this).closest('li').addClass('dragging')[0];
+            e.originalEvent.dataTransfer.effectAllowed = 'move';
+            e.originalEvent.dataTransfer.setData('text/plain', '');
+            e.originalEvent.dataTransfer.setDragImage(dragged, 10, 10);
+        }).on('dragover', 'li', function (e) {
+            if (!dragged) return;
+            e.preventDefault();
+            var box = this.getBoundingClientRect();
+            if (this !== dragged) $(this)[e.originalEvent.clientY < box.top + box.height / 2 ? 'before' : 'after'](dragged);
+        }).on('drop', function (e) {
+            if (dragged) e.preventDefault();
+        }).on('dragend', function () {
+            if (!dragged) return;
+            dragged = null;
+            fields = $list.children().map(function () { return $(this).data('field'); }).get();
+            setUndo(null);
+            render();
+        });
+    }
+
+    function save(e) {
+        e.preventDefault();
+        var sent = current();
+        var $button = $('#authyo-form-builder [type=submit]').prop('disabled', true);
+        status(T.saving);
+        $.ajax({
+            url: P.restUrl + 'form-config',
+            method: 'POST',
+            contentType: 'application/json',
+            headers: { 'X-WP-Nonce': P.nonce },
+            data: JSON.stringify({ fields: fields, success_message: $('#authyo-success-message').val() })
+        }).done(function () {
+            saved = sent;
+            changed();
+            status(T.saved);
+        }).fail(function (xhr) {
+            // Only messages about the questions help here, not "Cookie check failed"
+            var data = xhr.responseJSON || {};
+            status(data.code === 'invalid_data' ? data.message : T.failed, true);
+        }).always(function () {
+            $button.prop('disabled', false);
+        });
+    }
+
+    $(function () {
+        $list = $('#authyo-questions');
+        if (!$list.length) return;
+        fields = fields.map(normalize);
+        $('#authyo-success-message').val(P.config.success_message).on('input', changed);
+        saved = current();
+        render();
+        initDrag();
+
+        $('[data-add]').on('click', function () {
+            fields.push(normalize(P.newFields[$(this).attr('data-add')]));
+            setUndo(null);
+            render();
+            $list.children().last().find('textarea').first().trigger('focus');
+        });
+        $('#authyo-builder-reset').on('click', function () {
+            var before = fields;
+            fields = P.defaults.map(normalize);
+            setUndo(before);
+            render();
+            status(T.reset_done);
+        });
+        $('#authyo-builder-undo').on('click', function () {
+            fields = undo;
+            setUndo(null);
+            render();
+            status('');
+            $('#authyo-builder-reset').trigger('focus');
+        });
+        $('#authyo-form-builder').on('submit', save);
+        $(window).on('beforeunload', function (e) {
+            if (current() === saved) return;
+            e.preventDefault();
+            return ''; // The browser shows its own text
+        });
     });
-
 })(jQuery);

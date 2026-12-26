@@ -17,11 +17,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Authyo_AI_Parameters {
 
     /**
-     * Minimum keyword match score to consider a parameter match.
-     */
-    const MIN_MATCH_SCORE = 0.4;
-
-    /**
      * Get the parameters table name.
      *
      * @return string
@@ -46,28 +41,17 @@ class Authyo_AI_Parameters {
             return null;
         }
 
-        $question_lower = mb_strtolower( trim( $question ) );
-        $question_words = $this->extract_words( $question_lower );
-
-        if ( empty( $question_words ) ) {
-            return null;
-        }
-
+        $question   = self::normalize( $question );
         $best_match = null;
         $best_score = 0;
-
         foreach ( $params as $param ) {
-            $keywords = $this->parse_keywords( $param['trigger_keywords'] );
-            if ( empty( $keywords ) ) {
-                continue;
+            $score = 0;
+            foreach ( $this->parse_keywords( $param['trigger_keywords'] ) as $keyword ) {
+                $score += self::keyword_score( $keyword, $question );
             }
-
-            $score = $this->calculate_match_score( $question_words, $question_lower, $keywords );
-
-            if ( $score > $best_score && $score >= self::MIN_MATCH_SCORE ) {
+            if ( $score > $best_score ) {
                 $best_score = $score;
                 $best_match = $param;
-                $best_match['match_score'] = $score;
             }
         }
 
@@ -75,69 +59,41 @@ class Authyo_AI_Parameters {
     }
 
     /**
-     * Calculate how well a question matches a set of keywords.
+     * Lower case, with single spaces between and around the words of any language.
      *
-     * Uses a combination of:
-     * - Exact keyword word matches (highest weight)
-     * - Partial/substring matches (lower weight)
-     * - Multi-word phrase matches (bonus)
-     *
-     * @param array  $question_words Words from the question.
-     * @param string $question_lower Full lowercase question string.
-     * @param array  $keywords       Trigger keywords.
-     * @return float Score between 0.0 and 1.0.
+     * @param string $text Text.
+     * @return string
      */
-    private function calculate_match_score( $question_words, $question_lower, $keywords ) {
-        $total_keywords = count( $keywords );
-        $matched = 0;
-        $phrase_bonus = 0;
-
-        foreach ( $keywords as $keyword ) {
-            $keyword = mb_strtolower( trim( $keyword ) );
-            if ( empty( $keyword ) ) {
-                continue;
-            }
-
-            // Multi-word phrase: check if it appears as a substring
-            if ( strpos( $keyword, ' ' ) !== false ) {
-                if ( mb_strpos( $question_lower, $keyword ) !== false ) {
-                    $matched += 1.5; // Phrase match worth more
-                    $phrase_bonus += 0.1;
-                }
-                continue;
-            }
-
-            // Single word: check exact word match
-            if ( in_array( $keyword, $question_words, true ) ) {
-                $matched += 1.0;
-            }
-            // Partial match: keyword is a substring of a question word or vice versa
-            elseif ( mb_strpos( $question_lower, $keyword ) !== false ) {
-                $matched += 0.6;
-            }
-        }
-
-        if ( $total_keywords === 0 ) {
-            return 0;
-        }
-
-        // Score = (matched keywords / total keywords) + phrase bonus, capped at 1.0
-        $score = ( $matched / $total_keywords ) + $phrase_bonus;
-        return min( 1.0, $score );
+    private static function normalize( $text ) {
+        return ' ' . trim( preg_replace( '/[^\p{L}\p{M}\p{N}]+/u', ' ', Authyo_AI_Utils::lower( $text ) ) ) . ' ';
     }
 
     /**
-     * Extract significant words from a string.
+     * How well a keyword fits the question. One keyword is enough for a match;
+     * when several fixed answers match, more and longer phrases win.
      *
-     * @param string $text Lowercased text.
-     * @return array Words.
+     * @param string $keyword  Keyword or phrase.
+     * @param string $question Result of normalize().
+     * @return float 0 when it does not occur.
      */
-    private function extract_words( $text ) {
-        $text = preg_replace( '/[^a-z0-9\s]/u', ' ', $text );
-        $words = preg_split( '/\s+/', $text );
-        return array_filter( $words, function ( $w ) {
-            return mb_strlen( $w ) >= 2;
-        } );
+    private static function keyword_score( $keyword, $question ) {
+        $keyword = trim( self::normalize( $keyword ) );
+        if ( $keyword === '' ) {
+            return 0;
+        }
+        $words = substr_count( $keyword, ' ' ) + 1;
+        if ( strpos( $question, " {$keyword} " ) !== false ) {
+            return $words;
+        }
+        // Languages written without spaces
+        if ( preg_match( '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u', $keyword ) ) {
+            return strpos( $question, $keyword ) !== false ? $words : 0;
+        }
+        // Other endings of the same word, such as price and prices
+        if ( mb_strlen( $keyword ) >= 4 && preg_match( '/ ' . preg_quote( $keyword, '/' ) . '[\p{L}\p{M}]{1,2} /u', $question ) ) {
+            return $words * 0.6;
+        }
+        return 0;
     }
 
     /**
@@ -155,7 +111,7 @@ class Authyo_AI_Parameters {
         foreach ( $parts as $part ) {
             $part = trim( $part );
             if ( ! empty( $part ) ) {
-                $clean[] = mb_strtolower( $part );
+                $clean[] = Authyo_AI_Utils::lower( $part );
             }
         }
         return $clean;
@@ -174,9 +130,9 @@ class Authyo_AI_Parameters {
 
         $this->maybe_create_table();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->get_results(
-            "SELECT * FROM {$table} WHERE is_active = 1 ORDER BY priority ASC, name ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            "SELECT * FROM {$table} WHERE is_active = 1 ORDER BY priority ASC, name ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             ARRAY_A
         );
     }
@@ -192,9 +148,9 @@ class Authyo_AI_Parameters {
 
         $this->maybe_create_table();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->get_results(
-            "SELECT * FROM {$table} ORDER BY priority ASC, name ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            "SELECT * FROM {$table} ORDER BY priority ASC, name ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             ARRAY_A
         );
     }
@@ -209,9 +165,9 @@ class Authyo_AI_Parameters {
         global $wpdb;
         $table = esc_sql( $this->get_table_name() );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->get_row(
-            $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $id ), // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             ARRAY_A
         );
     }
@@ -226,10 +182,10 @@ class Authyo_AI_Parameters {
         global $wpdb;
         $table = $this->get_table_name();
 
-        $name     = sanitize_text_field( $data['name'] ?? '' );
-        $value    = sanitize_textarea_field( $data['value'] ?? '' );
-        $keywords = sanitize_text_field( $data['trigger_keywords'] ?? '' );
-        $response = sanitize_textarea_field( $data['response_template'] ?? '' );
+        $name     = Authyo_AI_Utils::clean_text( $data['name'] ?? '' );
+        $value    = Authyo_AI_Utils::clean_lines( $data['value'] ?? '' );
+        $keywords = Authyo_AI_Utils::clean_text( $data['trigger_keywords'] ?? '' );
+        $response = Authyo_AI_Utils::clean_lines( $data['response_template'] ?? '' );
         $priority = isset( $data['priority'] ) ? absint( $data['priority'] ) : 10;
         $active   = isset( $data['is_active'] ) ? (int) (bool) $data['is_active'] : 1;
         $use_ai   = isset( $data['use_ai_formatting'] ) ? (int) (bool) $data['use_ai_formatting'] : 1;
@@ -242,7 +198,7 @@ class Authyo_AI_Parameters {
             return new WP_Error( 'missing_keywords', __( 'At least one trigger keyword is required.', 'authyo-chatlead' ) );
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- Own table of the plugin
         $result = $wpdb->insert( $table, array(
             'name'              => $name,
             'value'             => $value,
@@ -278,19 +234,19 @@ class Authyo_AI_Parameters {
         $format = array( '%s' );
 
         if ( isset( $data['name'] ) ) {
-            $update['name'] = sanitize_text_field( $data['name'] );
+            $update['name'] = Authyo_AI_Utils::clean_text( $data['name'] );
             $format[] = '%s';
         }
         if ( isset( $data['value'] ) ) {
-            $update['value'] = sanitize_textarea_field( $data['value'] );
+            $update['value'] = Authyo_AI_Utils::clean_lines( $data['value'] );
             $format[] = '%s';
         }
         if ( isset( $data['trigger_keywords'] ) ) {
-            $update['trigger_keywords'] = sanitize_text_field( $data['trigger_keywords'] );
+            $update['trigger_keywords'] = Authyo_AI_Utils::clean_text( $data['trigger_keywords'] );
             $format[] = '%s';
         }
         if ( isset( $data['response_template'] ) ) {
-            $update['response_template'] = sanitize_textarea_field( $data['response_template'] );
+            $update['response_template'] = Authyo_AI_Utils::clean_lines( $data['response_template'] );
             $format[] = '%s';
         }
         if ( isset( $data['priority'] ) ) {
@@ -306,7 +262,7 @@ class Authyo_AI_Parameters {
             $format[] = '%d';
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         $result = $wpdb->update( $table, $update, array( 'id' => $id ), $format, array( '%d' ) );
 
         return $result !== false;
@@ -322,7 +278,7 @@ class Authyo_AI_Parameters {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         return $wpdb->delete( $table, array( 'id' => $id ), array( '%d' ) ) !== false;
     }
 
@@ -335,9 +291,9 @@ class Authyo_AI_Parameters {
         global $wpdb;
         $table = esc_sql( $this->get_table_name() );
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         $wpdb->query( $wpdb->prepare(
-            "UPDATE {$table} SET hit_count = hit_count + 1 WHERE id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            "UPDATE {$table} SET hit_count = hit_count + 1 WHERE id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             $id
         ) );
     }
@@ -353,12 +309,12 @@ class Authyo_AI_Parameters {
 
         $this->maybe_create_table();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         $row = $wpdb->get_row(
             "SELECT COUNT(*) as total,
                     SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
                     COALESCE(SUM(hit_count), 0) as total_hits
-             FROM {$table}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+             FROM {$table}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Own table, its name comes from $wpdb->prefix
             ARRAY_A
         );
 
@@ -408,7 +364,7 @@ class Authyo_AI_Parameters {
         global $wpdb;
         $table = $this->get_table_name();
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
         if ( $wpdb->get_var( $wpdb->prepare( "SHOW TABLES LIKE %s", $table ) ) === $table ) {
             return;
         }

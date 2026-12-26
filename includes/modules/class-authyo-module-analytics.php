@@ -24,182 +24,106 @@ class Authyo_Module_Analytics {
     private $namespace = 'authyo-chatlead/v1';
 
     /**
-     * Admin page hook suffix.
-     *
-     * @var string
-     */
-    private $page_hook = '';
-
-    /**
      * Register all hooks via the plugin loader.
      *
      * @param Authyo_ChatLead_Loader $loader The plugin loader instance.
      */
     public function init( $loader ) {
-        $loader->add_action( 'admin_menu',            $this, 'add_admin_menu' );
-        $loader->add_action( 'admin_enqueue_scripts', $this, 'enqueue_assets' );
-        $loader->add_action( 'rest_api_init',         $this, 'register_rest_routes' );
+        $loader->add_action( 'rest_api_init', $this, 'register_rest_routes' );
     }
 
     // -------------------------------------------------------------------------
-    // Admin menu & page
+    // Admin page
     // -------------------------------------------------------------------------
 
     /**
-     * Register "Analytics" submenu under Authyo ChatLead.
+     * Load the charts for the Analytics page.
      */
-    public function add_admin_menu() {
-        $this->page_hook = add_submenu_page(
-            'authyo-chatlead',
-            __( 'Analytics', 'authyo-chatlead' ),
-            __( 'Analytics', 'authyo-chatlead' ),
-            'manage_options',
-            'authyo-chatlead-analytics',
-            array( $this, 'render_analytics_page' )
-        );
-    }
-
-    /**
-     * Render the Analytics Dashboard admin page.
-     */
-    public function render_analytics_page() {
-        ?>
-        <div class="wrap authyo-analytics-wrap">
-            <h1><?php esc_html_e( 'Analytics Dashboard', 'authyo-chatlead' ); ?></h1>
-            <p class="description"><?php esc_html_e( 'Overview of chatbot performance, conversation trends, and response quality.', 'authyo-chatlead' ); ?></p>
-
-            <!-- Date range selector -->
-            <div class="authyo-analytics-date-range">
-                <span class="authyo-analytics-date-label"><?php esc_html_e( 'Date range:', 'authyo-chatlead' ); ?></span>
-                <button class="authyo-range-btn active" data-range="30">
-                    <?php esc_html_e( 'Last 30 Days', 'authyo-chatlead' ); ?>
-                </button>
-                <button class="authyo-range-btn" data-range="7">
-                    <?php esc_html_e( 'Last 7 Days', 'authyo-chatlead' ); ?>
-                </button>
-                <button class="authyo-range-btn" data-range="90">
-                    <?php esc_html_e( 'Last 90 Days', 'authyo-chatlead' ); ?>
-                </button>
-            </div>
-
-            <!-- Section 1: Overview stat cards -->
-            <div class="authyo-analytics-cards" id="authyo-analytics-overview">
-                <div class="authyo-analytics-card authyo-analytics-card-loading">
-                    <div class="authyo-analytics-card-value" id="stat-total-conversations">—</div>
-                    <div class="authyo-analytics-card-label"><?php esc_html_e( 'Total Conversations', 'authyo-chatlead' ); ?></div>
-                </div>
-                <div class="authyo-analytics-card authyo-analytics-card-loading">
-                    <div class="authyo-analytics-card-value" id="stat-avg-messages">—</div>
-                    <div class="authyo-analytics-card-label"><?php esc_html_e( 'Avg Messages / Chat', 'authyo-chatlead' ); ?></div>
-                </div>
-                <div class="authyo-analytics-card authyo-analytics-card-loading">
-                    <div class="authyo-analytics-card-value" id="stat-fallback-rate">—</div>
-                    <div class="authyo-analytics-card-label"><?php esc_html_e( 'Fallback Rate', 'authyo-chatlead' ); ?></div>
-                </div>
-                <div class="authyo-analytics-card authyo-analytics-card-loading">
-                    <div class="authyo-analytics-card-value" id="stat-lead-conversion">—</div>
-                    <div class="authyo-analytics-card-label"><?php esc_html_e( 'Lead Conversion', 'authyo-chatlead' ); ?></div>
-                </div>
-                <div class="authyo-analytics-card authyo-analytics-card-loading">
-                    <div class="authyo-analytics-card-value" id="stat-satisfaction">—</div>
-                    <div class="authyo-analytics-card-label"><?php esc_html_e( 'Satisfaction Rate', 'authyo-chatlead' ); ?></div>
-                </div>
-            </div>
-
-            <!-- Section 2: Conversations Over Time -->
-            <div class="authyo-analytics-section">
-                <h2><?php esc_html_e( 'Conversations Over Time', 'authyo-chatlead' ); ?></h2>
-                <div class="authyo-analytics-chart-container">
-                    <canvas id="authyo-chart-conversations" height="100"></canvas>
-                </div>
-            </div>
-
-            <!-- Section 3: Response Sources -->
-            <div class="authyo-analytics-section authyo-analytics-two-col">
-                <div class="authyo-analytics-col">
-                    <h2><?php esc_html_e( 'Response Sources', 'authyo-chatlead' ); ?></h2>
-                    <p class="description"><?php esc_html_e( 'Proportion of responses served by Parameters, Cache, or live AI API.', 'authyo-chatlead' ); ?></p>
-                    <div class="authyo-analytics-chart-container authyo-analytics-chart-donut">
-                        <canvas id="authyo-chart-sources"></canvas>
-                    </div>
-                </div>
-
-                <!-- Section 5: Token Usage Trend -->
-                <div class="authyo-analytics-col" id="authyo-tokens-section">
-                    <h2><?php esc_html_e( 'Token Usage Trend', 'authyo-chatlead' ); ?></h2>
-                    <p class="description"><?php esc_html_e( 'Daily token consumption for the selected period (requires Usage Tracker data).', 'authyo-chatlead' ); ?></p>
-                    <div class="authyo-analytics-chart-container">
-                        <canvas id="authyo-chart-tokens" height="120"></canvas>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Section 4: Top Unanswered Questions -->
-            <div class="authyo-analytics-section">
-                <h2><?php esc_html_e( 'Top Unanswered Questions', 'authyo-chatlead' ); ?></h2>
-                <p class="description"><?php esc_html_e( 'Questions visitors asked that the AI could not answer. Add these to your Knowledge Base to improve coverage.', 'authyo-chatlead' ); ?></p>
-                <div id="authyo-top-gaps-table">
-                    <p class="authyo-analytics-loading"><?php esc_html_e( 'Loading...', 'authyo-chatlead' ); ?></p>
-                </div>
-            </div>
-
-        </div><!-- /.wrap -->
-
-        <?php
+    public static function enqueue() {
+        wp_enqueue_style( 'authyo-analytics', AUTHYO_CHATLEAD_URL . 'admin/css/authyo-analytics.css', array(), AUTHYO_CHATLEAD_VERSION );
+        wp_enqueue_script( 'authyo-chatlead-chartjs', AUTHYO_CHATLEAD_URL . 'admin/js/vendor/chart.umd.min.js', array(), '4.4.0', true );
+        wp_enqueue_script( 'authyo-analytics', AUTHYO_CHATLEAD_URL . 'admin/js/authyo-analytics.js', array( 'jquery', 'authyo-chatlead-chartjs' ), AUTHYO_CHATLEAD_VERSION, true );
         wp_localize_script( 'authyo-analytics', 'authyoAnalyticsParams', array(
-            'restUrl' => esc_url_raw( rest_url( $this->namespace . '/ai/analytics' ) ),
+            'restUrl' => esc_url_raw( rest_url( 'authyo-chatlead/v1/ai/' ) ),
             'nonce'   => wp_create_nonce( 'wp_rest' ),
             'i18n'    => array(
-                'question'   => __( 'Question', 'authyo-chatlead' ),
-                'count'      => __( 'Times Asked', 'authyo-chatlead' ),
-                'last_seen'  => __( 'Last Seen', 'authyo-chatlead' ),
-                'no_data'    => __( 'No unanswered questions recorded yet.', 'authyo-chatlead' ),
-                'parameters' => __( 'Parameters', 'authyo-chatlead' ),
-                'cache'      => __( 'Cache', 'authyo-chatlead' ),
-                'ai_api'     => __( 'AI API', 'authyo-chatlead' ),
+                'question'  => __( 'Question', 'authyo-chatlead' ),
+                'count'     => __( 'Times asked', 'authyo-chatlead' ),
+                'last_seen' => __( 'Last asked', 'authyo-chatlead' ),
+                'delete'    => __( 'Delete', 'authyo-chatlead' ),
+                /* translators: 1: number of questions that are shown, 2: number of all questions */
+                'more_gaps' => __( 'The %1$s questions asked most, of %2$s in total. When you delete one, the next one appears.', 'authyo-chatlead' ),
+                'no_data'   => __( 'No data yet. It appears after the first chats.', 'authyo-chatlead' ),
+                'no_gaps'   => __( 'None. The AI had an answer to every question so far.', 'authyo-chatlead' ),
+                'error'     => __( 'The data could not be loaded. Please reload the page.', 'authyo-chatlead' ),
+                'chats'     => __( 'Chats', 'authyo-chatlead' ),
+                'tokens'    => __( 'Tokens', 'authyo-chatlead' ),
+                'parameter' => __( 'Fixed answers', 'authyo-chatlead' ),
+                'cache'     => __( 'Saved answers used again', 'authyo-chatlead' ),
+                'ai'        => __( 'New answers from the AI', 'authyo-chatlead' ),
             ),
         ) );
     }
 
-    // -------------------------------------------------------------------------
-    // Asset enqueuing
-    // -------------------------------------------------------------------------
-
     /**
-     * Enqueue Chart.js, analytics JS, and CSS on the analytics page only.
-     *
-     * @param string $hook Current admin page hook.
+     * Print the "Overview" tab.
      */
-    public function enqueue_assets( $hook ) {
-        if ( $hook !== 'authyo-chatlead_page_authyo-chatlead-analytics' ) {
-            return;
-        }
-
-        // Chart.js (bundled locally)
-        wp_enqueue_script(
-            'chartjs',
-            AUTHYO_CHATLEAD_URL . 'admin/js/vendor/chart.umd.min.js',
-            array(),
-            '4.4.0',
-            true
+    public function render_analytics_page() {
+        $figures = array(
+            'total_conversations' => array( __( 'Chats', 'authyo-chatlead' ), '' ),
+            'avg_messages'        => array( __( 'Messages per chat', 'authyo-chatlead' ), '' ),
+            'fallback_rate'       => array( __( 'Chats with a question the AI could not answer', 'authyo-chatlead' ), '%' ),
+            'lead_conversion'     => array( __( 'Chats that became a lead', 'authyo-chatlead' ), '%' ),
+            'satisfaction_rate'   => array( __( 'Good ratings, of the chats that were rated', 'authyo-chatlead' ), '%' ),
         );
-
-        // Analytics JS
-        wp_enqueue_script(
-            'authyo-analytics',
-            AUTHYO_CHATLEAD_URL . 'admin/js/authyo-analytics.js',
-            array( 'chartjs' ),
-            AUTHYO_CHATLEAD_VERSION,
-            true
+        $ranges  = array(
+            7  => __( 'Last 7 days', 'authyo-chatlead' ),
+            30 => __( 'Last 30 days', 'authyo-chatlead' ),
+            90 => __( 'Last 90 days', 'authyo-chatlead' ),
         );
+        ?>
+        <div class="authyo-analytics-date-range" role="group" aria-label="<?php esc_attr_e( 'Period', 'authyo-chatlead' ); ?>">
+            <?php foreach ( $ranges as $days => $label ) : ?>
+                <button type="button" class="button authyo-range-btn" data-range="<?php echo esc_attr( $days ); ?>" aria-pressed="<?php echo 30 === $days ? 'true' : 'false'; ?>"><?php echo esc_html( $label ); ?></button>
+            <?php endforeach; ?>
+        </div>
+        <div class="notice notice-error inline" id="authyo-analytics-error" hidden><p></p></div>
 
-        // Analytics CSS
-        wp_enqueue_style(
-            'authyo-analytics',
-            AUTHYO_CHATLEAD_URL . 'admin/css/authyo-analytics.css',
-            array(),
-            AUTHYO_CHATLEAD_VERSION
-        );
+        <dl class="authyo-figures" id="authyo-analytics-overview" aria-live="polite">
+            <?php foreach ( $figures as $key => $figure ) : ?>
+                <div>
+                    <dt><?php echo esc_html( $figure[0] ); ?></dt>
+                    <dd data-figure="<?php echo esc_attr( $key ); ?>" data-unit="<?php echo esc_attr( $figure[1] ); ?>">...</dd>
+                </div>
+            <?php endforeach; ?>
+        </dl>
+
+        <div class="authyo-ai-section">
+            <h2><?php esc_html_e( 'Questions the AI Could Not Answer', 'authyo-chatlead' ); ?></h2>
+            <p class="description">
+                <?php esc_html_e( 'Add the answers to your knowledge base, then delete the question here. It comes back if the AI still has no answer.', 'authyo-chatlead' ); ?>
+                <a href="<?php echo esc_url( Authyo_Admin_Pages::url( 'knowledge' ) ); ?>"><?php esc_html_e( 'Add content', 'authyo-chatlead' ); ?></a>
+            </p>
+            <div id="authyo-top-gaps-table"></div>
+        </div>
+
+        <div class="authyo-ai-section">
+            <h2><?php esc_html_e( 'Chats per Day', 'authyo-chatlead' ); ?></h2>
+            <div class="authyo-analytics-chart-container">
+                <canvas id="authyo-chart-conversations" height="100"></canvas>
+                <p class="authyo-no-data" hidden></p>
+            </div>
+        </div>
+
+        <div class="authyo-ai-section">
+            <h2><?php esc_html_e( 'Where the Answers Came From', 'authyo-chatlead' ); ?></h2>
+            <p class="description"><?php esc_html_e( 'Fixed answers and saved answers cost little or nothing.', 'authyo-chatlead' ); ?></p>
+            <div class="authyo-analytics-chart-container">
+                <canvas id="authyo-chart-sources" height="60"></canvas>
+                <p class="authyo-no-data" hidden></p>
+            </div>
+        </div>
+        <?php
     }
 
     // -------------------------------------------------------------------------
@@ -253,9 +177,8 @@ class Authyo_Module_Analytics {
             'overview'             => $this->get_overview( $range ),
             'conversations_chart'  => $this->get_conversations_chart( $range ),
             'sources_chart'        => $this->get_sources_chart( $range ),
-            'top_gaps'             => $this->get_top_gaps(),
-            'tokens_chart'         => $this->get_tokens_chart( $range ),
-        ) );
+            'tokens_chart'         => $this->get_tokens_chart( 30 ),
+        ) + self::get_gaps() );
     }
 
     // -------------------------------------------------------------------------
@@ -271,173 +194,133 @@ class Authyo_Module_Analytics {
     private function get_overview( $range ) {
         global $wpdb;
 
-        $since = gmdate( 'Y-m-d', strtotime( "-{$range} days" ) );
+        // null: nothing to calculate from yet
         $overview = array(
             'total_conversations' => 0,
-            'avg_messages'        => 0,
-            'fallback_rate'       => 0,
-            'lead_conversion'     => 0,
-            'satisfaction_rate'   => 0,
+            'avg_messages'        => null,
+            'fallback_rate'       => null,
+            'lead_conversion'     => null,
+            'satisfaction_rate'   => null,
         );
 
-        $conv_table = $wpdb->prefix . 'authyo_ai_conversations';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $conv_table ) ) !== $conv_table ) {
-            return $overview;
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $row = $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT COUNT(*) AS total, AVG(message_count) AS avg_messages, SUM(has_fallback) AS fallback_count, SUM(has_lead) AS lead_count, SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS positive_ratings, SUM(CASE WHEN rating IS NOT NULL THEN 1 ELSE 0 END) AS rated_count FROM {$conv_table} WHERE DATE(created_at) >= %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $since
-            ),
-            ARRAY_A
-        );
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+        $row = $wpdb->get_row( $wpdb->prepare(
+            "SELECT COUNT(*) AS total, AVG(message_count) AS avg_messages, SUM(has_fallback) AS fallback_count, SUM(has_lead) AS lead_count, SUM(rating = 1) AS positive_ratings, COUNT(rating) AS rated_count FROM {$wpdb->prefix}authyo_ai_conversations WHERE created_at >= %s",
+            self::first_day( $range )
+        ), ARRAY_A );
 
         if ( $row ) {
             $total = (int) $row['total'];
             $overview['total_conversations'] = $total;
-            $overview['avg_messages']        = $total > 0 ? round( (float) $row['avg_messages'], 1 ) : 0;
-            $overview['fallback_rate']        = $total > 0
-                ? round( ( (int) $row['fallback_count'] / $total ) * 100, 1 )
-                : 0;
-            $overview['lead_conversion']      = $total > 0
-                ? round( ( (int) $row['lead_count'] / $total ) * 100, 1 )
-                : 0;
-            $rated = (int) $row['rated_count'];
-            $overview['satisfaction_rate']    = $rated > 0
-                ? round( ( (int) $row['positive_ratings'] / $rated ) * 100, 1 )
-                : 0;
+            $share = function ( $part, $all ) {
+                return $all > 0 ? round( (int) $part / $all * 100, 1 ) : null;
+            };
+            $overview['avg_messages']      = $total > 0 ? round( (float) $row['avg_messages'], 1 ) : null;
+            $overview['fallback_rate']     = $share( $row['fallback_count'], $total );
+            $overview['lead_conversion']   = $share( $row['lead_count'], $total );
+            $overview['satisfaction_rate'] = $share( $row['positive_ratings'], (int) $row['rated_count'] );
         }
 
         return $overview;
     }
 
     /**
-     * Daily conversation counts for the chart.
+     * First day of the period, in the time zone of the site.
      *
-     * @param int $range Days to look back.
-     * @return array Array of { date, count }
+     * @param int $range Number of days, today included.
+     * @return string
+     */
+    private static function first_day( $range ) {
+        return gmdate( 'Y-m-d', strtotime( current_time( 'Y-m-d' ) . ' -' . ( $range - 1 ) . ' days' ) );
+    }
+
+    /**
+     * One number per day, also for the days without any.
+     *
+     * @param int   $range Number of days.
+     * @param array $rows  Rows with day and number.
+     * @return array Rows with day and number.
+     */
+    private static function fill_days( $range, $rows ) {
+        $numbers = array_column( (array) $rows, 'number', 'day' );
+        $days    = array();
+        for ( $i = 0; $i < $range && $numbers; $i++ ) {
+            $day    = gmdate( 'Y-m-d', strtotime( self::first_day( $range ) . " +{$i} days" ) );
+            $days[] = array(
+                'day'    => date_i18n( 'j M', strtotime( $day ) ),
+                'number' => (int) ( $numbers[ $day ] ?? 0 ),
+            );
+        }
+        return $days;
+    }
+
+    /**
+     * Chats per day.
+     *
+     * @param int $range Number of days.
+     * @return array
      */
     private function get_conversations_chart( $range ) {
         global $wpdb;
-
-        $conv_table = $wpdb->prefix . 'authyo_ai_conversations';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $conv_table ) ) !== $conv_table ) {
-            return array();
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT DATE(created_at) AS date, COUNT(*) AS count FROM {$conv_table} WHERE DATE(created_at) >= DATE_SUB(CURDATE(), INTERVAL %d DAY) GROUP BY DATE(created_at) ORDER BY date ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $range
-            ),
-            ARRAY_A
-        );
-
-        return is_array( $rows ) ? $rows : array();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+        return self::fill_days( $range, $wpdb->get_results( $wpdb->prepare(
+            "SELECT DATE(created_at) AS day, COUNT(*) AS number FROM {$wpdb->prefix}authyo_ai_conversations WHERE created_at >= %s GROUP BY DATE(created_at)",
+            self::first_day( $range )
+        ), ARRAY_A ) );
     }
 
     /**
-     * Response source breakdown: parameters vs cache vs AI.
+     * Number of answers by where they came from.
      *
-     * Uses hit_count from parameters table and response_cache table;
-     * AI count is total conversations minus those two.
-     *
-     * @param int $range Days to look back (used for conversations total).
-     * @return array { parameters, cache, ai }
+     * @param int $range Number of days.
+     * @return array With the keys parameter, cache and ai.
      */
     private function get_sources_chart( $range ) {
         global $wpdb;
-
-        $sources = array( 'parameters' => 0, 'cache' => 0, 'ai' => 0 );
-
-        // Param hits
-        $params_table = esc_sql( $wpdb->prefix . 'authyo_ai_parameters' );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $params_table ) ) === $params_table ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
-            $sources['parameters'] = (int) $wpdb->get_var( "SELECT SUM(hit_count) FROM {$params_table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        }
-
-        // Cache hits
-        $cache_table = esc_sql( $wpdb->prefix . 'authyo_ai_response_cache' );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $cache_table ) ) === $cache_table ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
-            $sources['cache'] = (int) $wpdb->get_var( "SELECT SUM(hit_count) FROM {$cache_table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        }
-
-        // AI: from usage log (chat requests)
-        $usage_table = esc_sql( $wpdb->prefix . 'authyo_ai_usage_log' );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $usage_table ) ) === $usage_table ) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name from trusted $wpdb->prefix
-            $sources['ai'] = (int) $wpdb->get_var(
-                $wpdb->prepare(
-                    "SELECT COUNT(*) FROM {$usage_table} WHERE request_type = 'chat' AND date >= DATE_SUB(CURDATE(), INTERVAL %d DAY)", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    $range
-                )
-            );
-        }
-
-        return $sources;
-    }
-
-    /**
-     * Top unanswered / fallback questions.
-     *
-     * @param int $limit Max rows to return.
-     * @return array
-     */
-    private function get_top_gaps( $limit = 20 ) {
-        global $wpdb;
-
-        $table = $wpdb->prefix . 'authyo_ai_fallback_questions';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
-            return array();
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT question, frequency AS count, last_seen FROM {$table} ORDER BY frequency DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $limit
-            ),
-            ARRAY_A
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+        $rows   = $wpdb->get_results( $wpdb->prepare(
+            "SELECT request_type, COUNT(*) AS number FROM {$wpdb->prefix}authyo_ai_usage_log WHERE date >= %s GROUP BY request_type",
+            self::first_day( $range )
+        ), ARRAY_A );
+        $counts = array_column( (array) $rows, 'number', 'request_type' );
+        return array(
+            'parameter' => (int) ( $counts['parameter'] ?? 0 ),
+            'cache'     => (int) ( $counts['cache'] ?? 0 ),
+            'ai'        => (int) ( $counts['chat'] ?? 0 ),
         );
-
-        return is_array( $rows ) ? $rows : array();
     }
 
     /**
-     * Daily token usage for chart (from usage tracker if available).
+     * AI tokens per day.
      *
-     * @param int $range Days to look back.
-     * @return array Array of { date, tokens }
+     * @param int $range Number of days.
+     * @return array
      */
     private function get_tokens_chart( $range ) {
         global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Own table of the plugin
+        return self::fill_days( $range, $wpdb->get_results( $wpdb->prepare(
+            "SELECT date AS day, SUM(total_tokens) AS number FROM {$wpdb->prefix}authyo_ai_usage_log WHERE provider <> '' AND date >= %s GROUP BY date",
+            self::first_day( $range )
+        ), ARRAY_A ) );
+    }
 
-        $table = $wpdb->prefix . 'authyo_ai_usage_log';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
-            return array();
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Table name from trusted $wpdb->prefix
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT date, SUM(total_tokens) AS tokens FROM {$table} WHERE date >= DATE_SUB(CURDATE(), INTERVAL %d DAY) GROUP BY date ORDER BY date ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $range
-            ),
-            ARRAY_A
-        );
-
-        return is_array( $rows ) ? $rows : array();
+    /**
+     * Questions without an answer, most asked first, and how many there are in total.
+     *
+     * @return array With the keys top_gaps and gaps_total.
+     */
+    public static function get_gaps() {
+        $format  = get_option( 'date_format' );
+        $tracker = new Authyo_AI_Fallback_Tracker();
+        $gaps    = array_map( function ( $row ) use ( $format ) {
+            return array(
+                'id'        => (int) $row['id'],
+                'question'  => $row['question'],
+                'count'     => (int) $row['hit_count'],
+                'last_seen' => mysql2date( $format, $row['last_asked'] ),
+            );
+        }, $tracker->get_top_gaps( 20 ) );
+        return array( 'top_gaps' => $gaps, 'gaps_total' => $tracker->count_unresolved() );
     }
 }

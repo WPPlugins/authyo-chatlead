@@ -49,17 +49,15 @@ class Authyo_Module_Form_Integration {
             $this->adapters['wpforms'] = $wpforms;
         }
 
-        // Register settings, admin menu, and REST routes
+        // Register settings and REST routes
         $loader->add_action( 'admin_init', $this, 'register_settings' );
-        $loader->add_action( 'admin_menu', $this, 'add_admin_menu' );
-        $loader->add_action( 'admin_enqueue_scripts', $this, 'enqueue_assets' );
         $loader->add_action( 'rest_api_init', $this, 'register_routes' );
     }
 
     public function register_settings() {
         // Use a SEPARATE settings group so saving this page doesn't wipe other settings
         register_setting( $this->plugin_name . '-form-integration', 'authyo_ai_form_source', array(
-            'sanitize_callback' => 'sanitize_text_field',
+            'sanitize_callback' => array( $this, 'sanitize_form_source' ),
         ) );
         register_setting( $this->plugin_name . '-form-integration', 'authyo_ai_form_id', array(
             'sanitize_callback' => array( $this, 'sanitize_and_parse_form_id' ),
@@ -69,9 +67,14 @@ class Authyo_Module_Form_Integration {
         // input. It is populated programmatically in sanitize_and_parse_form_id() and
         // get_active_form_config(). Registering it would cause WordPress to wipe it to
         // an empty array on every save (since it's not present in $_POST).
+    }
 
-        // Note: form_source and form_id are preserved via hidden fields on the unified Settings page
-        // They are NOT registered under the 'authyo-chatlead-ai' group to prevent accidental wiping
+    /**
+     * @param mixed $value Chosen source of the questions.
+     * @return string
+     */
+    public function sanitize_form_source( $value ) {
+        return in_array( $value, array( 'cf7', 'wpforms' ), true ) ? $value : 'builtin';
     }
 
     /**
@@ -89,21 +92,9 @@ class Authyo_Module_Form_Integration {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by WordPress settings API before this sanitize callback runs.
             $source = isset( $_POST['authyo_ai_form_source'] ) ? sanitize_text_field( wp_unslash( $_POST['authyo_ai_form_source'] ) ) : get_option( 'authyo_ai_form_source', 'builtin' );
 
-            $module_path = plugin_dir_path( __FILE__ );
-            $fields = array();
-
-            if ( $source === 'cf7' && defined( 'WPCF7_VERSION' ) ) {
-                require_once $module_path . 'form-adapters/class-authyo-form-adapter-cf7.php';
-                $adapter = new Authyo_Form_Adapter_CF7();
-                $fields  = $adapter->parse_fields( $form_id );
-            } elseif ( $source === 'wpforms' && function_exists( 'wpforms' ) ) {
-                require_once $module_path . 'form-adapters/class-authyo-form-adapter-wpforms.php';
-                $adapter = new Authyo_Form_Adapter_WPForms();
-                $fields  = $adapter->parse_fields( $form_id );
-            }
-
+            $fields = $this->parse_fields_from_adapter( $source, $form_id );
             if ( ! empty( $fields ) ) {
-                update_option( 'authyo_ai_form_field_config', $fields );
+                update_option( 'authyo_ai_form_field_config', $this->apply_otp_choice( $fields, $source . ':' . $form_id ) );
             }
         }
 
@@ -111,62 +102,53 @@ class Authyo_Module_Form_Integration {
     }
 
     /**
-     * Sanitize field config JSON.
+     * Put the "Verify OTP" choices on freshly read form fields.
      *
-     * @param mixed $value The input.
+     * Uses the ticks posted from the Lead Form page when they were shown
+     * for this same form; otherwise keeps what was saved before.
+     *
+     * @param array  $fields   Fields read from the form.
+     * @param string $form_key "source:form id".
      * @return array
      */
-    public function sanitize_field_config( $value ) {
-        if ( is_string( $value ) ) {
-            $value = json_decode( $value, true );
+    private function apply_otp_choice( $fields, $form_key ) {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- Nonce verified by WordPress settings API before this runs.
+        $posted = isset( $_POST['authyo_ai_form_otp_for'] )
+            && sanitize_text_field( wp_unslash( $_POST['authyo_ai_form_otp_for'] ) ) === $form_key;
+        $names  = array();
+        if ( $posted ) {
+            $names = isset( $_POST['authyo_ai_form_otp'] ) ? array_map( 'sanitize_text_field', (array) wp_unslash( $_POST['authyo_ai_form_otp'] ) ) : array();
+        } else {
+            $names = $this->get_otp_field_names();
         }
-        if ( ! is_array( $value ) ) {
-            return array();
+        // phpcs:enable
+
+        foreach ( Authyo_ChatLead_Form_Manager::with_roles( $fields ) as $i => $field ) {
+            $fields[ $i ]['verify_otp'] = in_array( $field['role'], array( 'email', 'phone' ), true )
+                && in_array( (string) $field['name'], $names, true );
         }
-        $clean = array();
-        foreach ( $value as $field ) {
-            $clean[] = array(
-                'name'        => sanitize_text_field( $field['name'] ?? '' ),
-                'type'        => sanitize_text_field( $field['type'] ?? 'text' ),
-                'label'       => sanitize_text_field( $field['label'] ?? '' ),
-                'placeholder' => sanitize_text_field( $field['placeholder'] ?? '' ),
-                'required'    => ! empty( $field['required'] ),
-                'bot_message' => sanitize_textarea_field( $field['bot_message'] ?? '' ),
-                'verify_otp'  => ! empty( $field['verify_otp'] ),
-                'options'     => isset( $field['options'] ) && is_array( $field['options'] )
-                    ? array_map( 'sanitize_text_field', $field['options'] )
-                    : array(),
-            );
+        return $fields;
+    }
+
+    /**
+     * Names of the external form fields that are set to verify by OTP.
+     *
+     * @return array
+     */
+    private function get_otp_field_names() {
+        $names = array();
+        foreach ( (array) get_option( 'authyo_ai_form_field_config', array() ) as $field ) {
+            if ( ! empty( $field['verify_otp'] ) && isset( $field['name'] ) ) {
+                $names[] = (string) $field['name'];
+            }
         }
-        return $clean;
+        return $names;
     }
 
     /**
      * Register REST routes for form integration.
      */
     public function register_routes() {
-        // Get available forms for a specific adapter
-        register_rest_route( 'authyo-chatlead/v1/ai', '/forms/(?P<adapter>[a-z0-9]+)', array(
-            'methods'             => 'GET',
-            'callback'            => array( $this, 'get_forms' ),
-            'permission_callback' => function ( $request ) {
-                if ( ! current_user_can( 'manage_options' ) ) return false;
-                $nonce = $request->get_header( 'X-WP-Nonce' );
-                return $nonce && wp_verify_nonce( $nonce, 'wp_rest' );
-            },
-        ) );
-
-        // Parse fields from a specific form
-        register_rest_route( 'authyo-chatlead/v1/ai', '/forms/(?P<adapter>[a-z0-9]+)/(?P<form_id>\d+)/fields', array(
-            'methods'             => 'GET',
-            'callback'            => array( $this, 'get_form_fields' ),
-            'permission_callback' => function ( $request ) {
-                if ( ! current_user_can( 'manage_options' ) ) return false;
-                $nonce = $request->get_header( 'X-WP-Nonce' );
-                return $nonce && wp_verify_nonce( $nonce, 'wp_rest' );
-            },
-        ) );
-
         // Get the active form config (used by frontend)
         register_rest_route( 'authyo-chatlead/v1/ai', '/form-config-external', array(
             'methods'             => 'GET',
@@ -183,95 +165,46 @@ class Authyo_Module_Form_Integration {
     }
 
     /**
-     * Get available adapters and their status.
-     *
-     * @return array
-     */
-    public function get_available_adapters() {
-        $all = array(
-            'builtin' => array(
-                'name'      => __( 'Built-in Form Builder', 'authyo-chatlead' ),
-                'available' => true,
-            ),
-            'cf7' => array(
-                'name'      => __( 'Contact Form 7', 'authyo-chatlead' ),
-                'available' => isset( $this->adapters['cf7'] ) || defined( 'WPCF7_VERSION' ),
-            ),
-            'wpforms' => array(
-                'name'      => __( 'WPForms', 'authyo-chatlead' ),
-                'available' => isset( $this->adapters['wpforms'] ) || function_exists( 'wpforms' ),
-            ),
-        );
-        return $all;
-    }
-
-    /**
-     * REST: Get forms from a specific adapter.
-     *
-     * @param WP_REST_Request $request The request.
-     * @return WP_REST_Response
-     */
-    public function get_forms( $request ) {
-        $adapter_key = sanitize_text_field( $request->get_param( 'adapter' ) );
-        $adapter     = $this->get_adapter( $adapter_key );
-
-        if ( ! $adapter ) {
-            return rest_ensure_response( array( 'success' => false, 'message' => __( 'Form plugin not active.', 'authyo-chatlead' ) ) );
-        }
-
-        $forms = $adapter->get_forms();
-        return rest_ensure_response( array( 'success' => true, 'forms' => $forms ) );
-    }
-
-    /**
-     * REST: Get parsed fields from a specific form.
-     *
-     * @param WP_REST_Request $request The request.
-     * @return WP_REST_Response
-     */
-    public function get_form_fields( $request ) {
-        $adapter_key = sanitize_text_field( $request->get_param( 'adapter' ) );
-        $form_id     = absint( $request->get_param( 'form_id' ) );
-        $adapter     = $this->get_adapter( $adapter_key );
-
-        if ( ! $adapter ) {
-            return rest_ensure_response( array( 'success' => false, 'message' => __( 'Form plugin not active.', 'authyo-chatlead' ) ) );
-        }
-
-        $fields = $adapter->parse_fields( $form_id );
-        return rest_ensure_response( array( 'success' => true, 'fields' => $fields ) );
-    }
-
-    /**
      * REST: Get the active external form config for frontend use.
      *
      * @return WP_REST_Response
      */
     public function get_active_form_config() {
-        $source = get_option( 'authyo_ai_form_source', 'builtin' );
+        $fields = $this->get_active_fields();
 
-        if ( $source === 'builtin' ) {
+        // No external form that can be used: the chat then asks the built-in questions
+        if ( ! $fields ) {
             return rest_ensure_response( array( 'success' => true, 'source' => 'builtin' ) );
-        }
-
-        $form_id = absint( get_option( 'authyo_ai_form_id', 0 ) );
-        $fields  = get_option( 'authyo_ai_form_field_config', array() );
-
-        // Always try to parse fields dynamically if stored config is empty and a form is selected.
-        // This handles: first visit after setup, config wiped by previous bug, adapter not loaded at init time.
-        if ( empty( $fields ) && $form_id > 0 ) {
-            $fields = $this->parse_fields_from_adapter( $source, $form_id );
-            if ( ! empty( $fields ) ) {
-                update_option( 'authyo_ai_form_field_config', $fields );
-            }
         }
 
         return rest_ensure_response( array(
             'success' => true,
-            'source'  => $source,
-            'form_id' => $form_id,
-            'fields'  => $fields,
+            'source'  => get_option( 'authyo_ai_form_source', 'builtin' ),
+            'form_id' => absint( get_option( 'authyo_ai_form_id', 0 ) ),
+            'fields'  => Authyo_ChatLead_Form_Manager::with_roles( $fields ),
+            'codes'   => Authyo_AI_Chatbot::get_code_settings(),
         ) );
+    }
+
+    /**
+     * Fields of the external form as it is now, with the saved OTP choices.
+     *
+     * @return array Empty when the built-in form is used or the external form is not available.
+     */
+    public function get_active_fields() {
+        $source  = get_option( 'authyo_ai_form_source', 'builtin' );
+        $form_id = absint( get_option( 'authyo_ai_form_id', 0 ) );
+        $fields  = $form_id > 0 ? $this->parse_fields_from_adapter( $source, $form_id ) : array();
+        if ( ! $fields ) {
+            return array();
+        }
+
+        $saved = get_option( 'authyo_ai_form_field_config', array() );
+        $saved = is_array( $saved ) ? array_column( $saved, null, 'name' ) : array();
+        foreach ( $fields as $i => $field ) {
+            $fields[ $i ]['verify_otp'] = ! empty( $saved[ $field['name'] ]['verify_otp'] );
+        }
+        return $fields;
     }
 
     /**
@@ -308,6 +241,23 @@ class Authyo_Module_Form_Integration {
     }
 
     /**
+     * Split the answer to a question with several choices. The chat joins them with commas.
+     *
+     * @param string $answer  Answer of the visitor.
+     * @param array  $options Names of the choices, which can contain commas too.
+     * @return array
+     */
+    public static function split_choices( $answer, $options ) {
+        if ( in_array( $answer, $options, true ) ) {
+            return array( $answer );
+        }
+        $chosen = array_filter( $options, function ( $option ) use ( $answer ) {
+            return false !== strpos( ', ' . $answer . ', ', ', ' . $option . ', ' );
+        } );
+        return $chosen ? array_values( $chosen ) : array( $answer );
+    }
+
+    /**
      * Parse form fields from the appropriate adapter.
      *
      * @param string $source  The form source ('cf7' or 'wpforms').
@@ -326,303 +276,230 @@ class Authyo_Module_Form_Integration {
      * @return WP_REST_Response
      */
     public function submit_external_form( $request ) {
+        $lead_controller = new Authyo_ChatLead_Rest_Controller();
+
+        // The built-in form, or an external form that is gone: use the checks of the built-in form
+        $fields = $this->get_active_fields();
+        if ( ! $fields ) {
+            return $lead_controller->submit_lead( $request );
+        }
+
+        $check = $lead_controller->check_submission( $request );
+        if ( is_wp_error( $check ) ) {
+            return $check;
+        }
+        $lead = $lead_controller->read_lead( $request );
+        if ( is_wp_error( $lead ) ) {
+            return $lead;
+        }
+
         $source  = get_option( 'authyo_ai_form_source', 'builtin' );
-        $form_id = get_option( 'authyo_ai_form_id', 0 );
-        $data    = $request->get_params();
+        $form_id = absint( get_option( 'authyo_ai_form_id', 0 ) );
+        $fields  = Authyo_ChatLead_Form_Manager::with_roles( $fields );
 
-        // 1. Save to our leads table (always)
-        $lead_data = array(
-            'name'    => sanitize_text_field( $data['name'] ?? '' ),
-            'email'   => sanitize_email( $data['email'] ?? '' ),
-            'phone'   => sanitize_text_field( $data['phone'] ?? '' ),
-            'message' => sanitize_textarea_field( $data['message'] ?? '' ),
-        );
-
-        // Collect extra fields as meta
-        $meta = array();
-        $field_config = get_option( 'authyo_ai_form_field_config', array() );
-        foreach ( $field_config as $field ) {
-            $fname = $field['name'];
-            if ( isset( $data[ $fname ] ) && ! in_array( $fname, array( 'name', 'email', 'phone', 'message' ), true ) ) {
-                $meta[ $field['label'] ?: $fname ] = sanitize_text_field( $data[ $fname ] );
+        // The address that is checked and saved must be the one the form plugin gets
+        foreach ( $fields as $field ) {
+            if ( $field['role'] === 'email' && $lead['email'] === '' ) {
+                $lead['email'] = Authyo_ChatLead_Rest_Controller::clean_email( $request->get_param( $field['name'] ) );
             }
         }
-        if ( ! empty( $data['_ai_question'] ) ) {
-            $meta['AI Question'] = sanitize_text_field( $data['_ai_question'] );
+        $complete = Authyo_ChatLead_Rest_Controller::check_contacts( $lead, $fields );
+        if ( is_wp_error( $complete ) ) {
+            return $complete;
+        }
+
+        // Answers for the form plugin, and the ones that have no column of their own
+        $answers = array();
+        $meta    = array();
+        $told    = false; // Whether there is more than a ticked box such as "I agree"
+        foreach ( $fields as $field ) {
+            $name  = $field['name'];
+            $value = Authyo_ChatLead_Rest_Controller::clean_text( $request->get_param( $name ), 10000, true );
+            if ( $field['role'] === 'email' ) {
+                $value = $lead['email'];
+            } elseif ( $field['role'] === 'phone' && $lead['phone'] !== '' ) {
+                // A field named "phone" arrives without the country code
+                $value = $lead['country_code'] . $lead['phone'];
+            } elseif ( $value === '' && $field['role'] ) {
+                $value = $lead[ $field['role'] ];
+            }
+            if ( $value === '' ) {
+                continue;
+            }
+            $answers[ $name ] = $value;
+            $told             = $told || $field['type'] !== 'checkbox' || ! empty( $field['options'] );
+            if ( ! $field['role'] ) {
+                $label = $field['label'] !== '' ? $field['label'] : $name;
+                $meta[ isset( $meta[ $label ] ) ? $label . ' (' . $name . ')' : $label ] = $value;
+            }
+        }
+
+        if ( ! $told ) {
+            return Authyo_ChatLead_Rest_Controller::missing_data_error();
+        }
+
+        $question = Authyo_ChatLead_Rest_Controller::clean_text( $request->get_param( '_ai_question' ), 2000 );
+        if ( $question !== '' ) {
+            $meta['AI Question'] = $question;
         }
         $meta['source']  = $source;
         $meta['form_id'] = $form_id;
 
-        global $wpdb;
-        $table = $wpdb->prefix . 'authyo_chatlead_leads';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $wpdb->insert( $table, array(
-            'name'           => $lead_data['name'],
-            'email'          => $lead_data['email'],
-            'email_verified' => ! empty( $data['_email_verified'] ) ? 1 : 0,
-            'country_name'   => sanitize_text_field( $data['country_name'] ?? '' ),
-            'country_code'   => sanitize_text_field( $data['country_code'] ?? '' ),
-            'phone'          => $lead_data['phone'],
-            'phone_verified' => ! empty( $data['_phone_verified'] ) ? 1 : 0,
-            'message'        => $lead_data['message'],
-            'meta_json'      => wp_json_encode( $meta ),
-            'created_at'     => current_time( 'mysql' ),
-        ), array( '%s', '%s', '%d', '%s', '%s', '%s', '%d', '%s', '%s', '%s' ) );
-
-        $lead_id = $wpdb->insert_id;
-
-        // 2. Submit to the native form plugin
-        $native_result = true;
-        if ( $source !== 'builtin' && $form_id > 0 ) {
-            $adapter = $this->get_adapter( $source );
-            if ( $adapter ) {
-                $native_result = $adapter->submit( $form_id, $data, $field_config );
+        $native = function () use ( $source, $form_id, $answers, $fields, $lead, $meta ) {
+            $sent = $this->get_adapter( $source )->submit( $form_id, $answers, $fields );
+            if ( get_option( 'authyo_chatlead_enable_email' ) ) {
+                do_action( 'authyo_chatlead_lead_submitted', $lead, $meta );
             }
-        }
+            return $sent;
+        };
 
-        // 3. Send email notification (if enabled)
-        if ( get_option( 'authyo_chatlead_enable_email' ) ) {
-            do_action( 'authyo_chatlead_lead_submitted', $lead_data, $meta );
-        }
-
-        // 4. Fire webhook
-        if ( class_exists( 'Authyo_AI_Webhook' ) ) {
-            $webhook = new Authyo_AI_Webhook();
-            $webhook->send( array_merge( $lead_data, array( 'lead_id' => $lead_id, 'meta' => $meta ) ) );
-        }
-
-        return rest_ensure_response( array(
-            'success'       => true,
-            'lead_id'       => $lead_id,
-            'native_result' => $native_result,
-        ) );
+        return $lead_controller->process_lead( $lead, $meta, $fields, $native );
     }
 
     /**
-     * Add Form Integrations submenu page.
-     */
-    public function add_admin_menu() {
-        add_submenu_page(
-            $this->plugin_name,
-            __( 'Form Integrations', 'authyo-chatlead' ),
-            __( 'Form Integrations', 'authyo-chatlead' ),
-            'manage_options',
-            $this->plugin_name . '-form-integrations',
-            array( $this, 'render_page' )
-        );
-    }
-
-    /**
-     * Enqueue admin assets for the Form Integrations page.
-     *
-     * @param string $hook The current admin page hook.
-     */
-    public function enqueue_assets( $hook ) {
-        if ( $hook !== 'authyo-chatlead_page_authyo-chatlead-form-integrations' ) {
-            return;
-        }
-        wp_enqueue_style( 'authyo-ai-admin', AUTHYO_CHATLEAD_URL . 'admin/css/authyo-ai-admin.css', array(), $this->version );
-    }
-
-    /**
-     * Render the Form Integrations admin page.
+     * Render the choice of the form whose questions the chat asks.
      */
     public function render_page() {
-        $form_source     = get_option( 'authyo_ai_form_source', 'builtin' );
-        $current_form_id = get_option( 'authyo_ai_form_id', 0 );
-        $cf7_active      = defined( 'WPCF7_VERSION' );
-        $wpf_active      = function_exists( 'wpforms' );
-        ?>
-        <div class="wrap authyo-ai-kb-wrap">
-            <h1><?php esc_html_e( 'Form Integrations', 'authyo-chatlead' ); ?></h1>
-            <p class="description"><?php esc_html_e( 'Connect third-party form plugins to use their forms as the chatbot lead capture flow. Form fields will be shown one-at-a-time in a conversational format.', 'authyo-chatlead' ); ?></p>
+        $source  = $this->sanitize_form_source( get_option( 'authyo_ai_form_source', 'builtin' ) );
+        $form_id = absint( get_option( 'authyo_ai_form_id', 0 ) );
+        $sources = array(
+            'builtin' => array( __( 'Your questions', 'authyo-chatlead' ), __( 'The questions of the first tab.', 'authyo-chatlead' ) ),
+            'cf7'     => array( __( 'Contact Form 7', 'authyo-chatlead' ), __( 'The chat asks the fields of a Contact Form 7 form. The answers are saved under Leads and also sent through that form, with its own emails.', 'authyo-chatlead' ) ),
+            'wpforms' => array( __( 'WPForms', 'authyo-chatlead' ), __( 'The chat asks the fields of a WPForms form. The answers are saved under Leads and also sent through that form, with its own notifications.', 'authyo-chatlead' ) ),
+        );
+        $forms = array();
+        foreach ( array( 'cf7', 'wpforms' ) as $key ) {
+            $adapter       = $this->get_adapter( $key );
+            $forms[ $key ] = $adapter ? $adapter->get_forms() : null;
+        }
 
-            <form method="post" action="options.php">
-                <?php settings_fields( $this->plugin_name . '-form-integration' ); ?>
+        settings_errors();
+        if ( 'builtin' !== $source && ! $this->get_active_fields() ) :
+            ?>
+            <div class="notice notice-warning inline"><p><?php esc_html_e( 'The chosen form is not available or has no fields that can be asked in a chat. The chat asks your own questions instead.', 'authyo-chatlead' ); ?></p></div>
+        <?php endif; ?>
 
-                <!-- Active Form Source -->
-                <div class="authyo-ai-section">
-                    <h2><?php esc_html_e( 'Lead Capture Form Source', 'authyo-chatlead' ); ?></h2>
-                    <table class="form-table">
-                        <tr>
-                            <th scope="row"><?php esc_html_e( 'Active Source', 'authyo-chatlead' ); ?></th>
-                            <td>
-                                <fieldset>
-                                    <label class="authyo-ai-mode-option">
-                                        <input type="radio" name="authyo_ai_form_source" value="builtin"
-                                               <?php checked( $form_source, 'builtin' ); ?> />
-                                        <strong><?php esc_html_e( 'Built-in Form Builder', 'authyo-chatlead' ); ?></strong>
-                                        <p class="description" style="margin-left:24px;margin-top:4px;">
-                                            <?php esc_html_e( 'Use the form fields you configured in the Form Builder page.', 'authyo-chatlead' ); ?>
-                                        </p>
-                                    </label>
-                                    <br/>
-                                    <label class="authyo-ai-mode-option">
-                                        <input type="radio" name="authyo_ai_form_source" value="cf7"
-                                               <?php checked( $form_source, 'cf7' ); ?>
-                                               <?php disabled( ! $cf7_active ); ?> />
-                                        <strong><?php esc_html_e( 'Contact Form 7', 'authyo-chatlead' ); ?></strong>
-                                        <?php if ( $cf7_active ) : ?>
-                                            <span class="authyo-ai-mode-badge" style="background:#d4edda;color:#155724;"><?php esc_html_e( 'Active', 'authyo-chatlead' ); ?></span>
-                                        <?php else : ?>
-                                            <span class="authyo-ai-mode-badge" style="background:#f8d7da;color:#721c24;"><?php esc_html_e( 'Not Installed', 'authyo-chatlead' ); ?></span>
-                                        <?php endif; ?>
-                                        <p class="description" style="margin-left:24px;margin-top:4px;">
-                                            <?php esc_html_e( 'Use a Contact Form 7 form. All CF7 email notifications and integrations will work alongside our lead capture.', 'authyo-chatlead' ); ?>
-                                        </p>
-                                    </label>
-                                    <br/>
-                                    <label class="authyo-ai-mode-option">
-                                        <input type="radio" name="authyo_ai_form_source" value="wpforms"
-                                               <?php checked( $form_source, 'wpforms' ); ?>
-                                               <?php disabled( ! $wpf_active ); ?> />
-                                        <strong><?php esc_html_e( 'WPForms', 'authyo-chatlead' ); ?></strong>
-                                        <?php if ( $wpf_active ) : ?>
-                                            <span class="authyo-ai-mode-badge" style="background:#d4edda;color:#155724;"><?php esc_html_e( 'Active', 'authyo-chatlead' ); ?></span>
-                                        <?php else : ?>
-                                            <span class="authyo-ai-mode-badge" style="background:#f8d7da;color:#721c24;"><?php esc_html_e( 'Not Installed', 'authyo-chatlead' ); ?></span>
-                                        <?php endif; ?>
-                                        <p class="description" style="margin-left:24px;margin-top:4px;">
-                                            <?php esc_html_e( 'Use a WPForms form. All WPForms notifications and entries will work alongside our lead capture.', 'authyo-chatlead' ); ?>
-                                        </p>
-                                    </label>
-                                </fieldset>
-                            </td>
-                        </tr>
-                    </table>
-                </div>
+        <form method="post" action="options.php" class="authyo-watch-changes" id="authyo-form-source">
+            <?php settings_fields( $this->plugin_name . '-form-integration' ); ?>
 
-                <?php
-                // Show form selector when CF7 or WPForms is selected (or will be selected via JS toggle)
-                $show_form_select = ( $form_source === 'cf7' && $cf7_active ) || ( $form_source === 'wpforms' && $wpf_active );
-                ?>
-                <!-- Form Selection (shown/hidden via JS based on form source radio) -->
-                <div class="authyo-ai-section" id="authyo-form-select-section" <?php if ( ! $show_form_select ) echo 'style="display:none;"'; ?>>
-                    <h2><?php esc_html_e( 'Select Form', 'authyo-chatlead' ); ?></h2>
-                    <table class="form-table">
-                        <tr>
-                            <th scope="row"><?php esc_html_e( 'Form', 'authyo-chatlead' ); ?></th>
-                            <td>
-                                <?php
-                                // Load forms from all available adapters
-                                $cf7_forms = array();
-                                $wpf_forms = array();
-                                if ( $cf7_active ) {
-                                    $cf7_adapter = new Authyo_Form_Adapter_CF7();
-                                    $cf7_forms   = $cf7_adapter->get_forms();
-                                }
-                                if ( $wpf_active ) {
-                                    $wpf_adapter = new Authyo_Form_Adapter_WPForms();
-                                    $wpf_forms   = $wpf_adapter->get_forms();
-                                }
-                                // Use forms for current source
-                                $adapter = null;
-                                if ( $form_source === 'cf7' && $cf7_active ) {
-                                    $adapter = $cf7_adapter;
-                                } elseif ( $form_source === 'wpforms' && $wpf_active ) {
-                                    $adapter = $wpf_adapter;
-                                }
-                                $available_forms = array();
-                                if ( $form_source === 'cf7' ) $available_forms = $cf7_forms;
-                                if ( $form_source === 'wpforms' ) $available_forms = $wpf_forms;
-                                ?>
-                                <select name="authyo_ai_form_id">
-                                    <option value="0"><?php esc_html_e( '-- Select a form --', 'authyo-chatlead' ); ?></option>
-                                    <?php foreach ( $available_forms as $af ) : ?>
-                                        <option value="<?php echo esc_attr( $af['id'] ); ?>" <?php selected( $current_form_id, $af['id'] ); ?>>
-                                            <?php echo esc_html( $af['title'] ); ?>
-                                        </option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <p class="description">
-                                    <?php esc_html_e( 'Choose which form to use for the chatbot lead capture. Save to detect fields.', 'authyo-chatlead' ); ?>
-                                </p>
-                            </td>
-                        </tr>
-                    </table>
-                </div>
-
-                <?php
-                // Show detected fields
-                if ( $current_form_id > 0 && $adapter ) {
-                    $detected = $adapter->parse_fields( $current_form_id );
-                    if ( ! empty( $detected ) ) {
-                        // Only update if config is empty (don't overwrite on every page load)
-                        if ( empty( get_option( 'authyo_ai_form_field_config', array() ) ) ) {
-                            update_option( 'authyo_ai_form_field_config', $detected );
-                        }
-                        ?>
-                        <div class="authyo-ai-section">
-                            <h2><?php esc_html_e( 'Detected Form Fields', 'authyo-chatlead' ); ?>
-                                <span class="authyo-ai-kb-count"><?php echo count( $detected ); ?> <?php esc_html_e( 'fields', 'authyo-chatlead' ); ?></span>
-                            </h2>
-                            <p class="description"><?php esc_html_e( 'These fields will be shown one-at-a-time in the chatbot conversation.', 'authyo-chatlead' ); ?></p>
-
-                            <?php foreach ( $detected as $i => $df ) : ?>
-                            <div class="authyo-ai-kb-source-item">
-                                <div class="authyo-ai-kb-source-info">
-                                    <div class="authyo-ai-kb-source-title">
-                                        <?php echo esc_html( $df['label'] ); ?>
-                                        <?php if ( $df['required'] ) : ?>
-                                            <span style="color:#d63638;">*</span>
-                                        <?php endif; ?>
-                                    </div>
-                                    <div class="authyo-ai-kb-source-meta">
-                                        <span class="authyo-ai-kb-source-type type-text"><?php echo esc_html( strtoupper( $df['type'] ) ); ?></span>
-                                        <span><?php echo esc_html( $df['bot_message'] ); ?></span>
-                                        <?php if ( ! empty( $df['options'] ) ) : ?>
-                                            <span><?php esc_html_e( 'Options:', 'authyo-chatlead' ); ?> <?php echo esc_html( implode( ', ', $df['options'] ) ); ?></span>
-                                        <?php endif; ?>
-                                    </div>
-                                </div>
-                            </div>
-                            <?php endforeach; ?>
-                        </div>
-                        <?php
-                    }
-                }
-                ?>
-
-                <!-- How It Works -->
-                <div class="authyo-ai-section">
-                    <h3 style="margin-top:0;"><?php esc_html_e( 'How Form Integration Works', 'authyo-chatlead' ); ?></h3>
-                    <p class="description">
-                        <?php esc_html_e( '1. Select a form source (CF7 or WPForms) and choose a specific form.', 'authyo-chatlead' ); ?><br>
-                        <?php esc_html_e( '2. The plugin auto-detects form fields and converts them into a conversational flow.', 'authyo-chatlead' ); ?><br>
-                        <?php esc_html_e( '3. When the chatbot collects a lead, data is submitted to BOTH the form plugin (for emails/integrations) AND our Leads table.', 'authyo-chatlead' ); ?><br>
-                        <?php esc_html_e( '4. All existing features work: OTP verification, webhook, CSV export, chat records.', 'authyo-chatlead' ); ?>
+            <h2 id="authyo-source-title"><?php esc_html_e( 'Which questions does the chat ask?', 'authyo-chatlead' ); ?></h2>
+            <fieldset aria-labelledby="authyo-source-title" class="authyo-choices">
+                <?php foreach ( $sources as $key => $info ) : ?>
+                    <?php $missing = array_key_exists( $key, $forms ) && null === $forms[ $key ]; ?>
+                    <p>
+                        <label>
+                            <input type="radio" name="authyo_ai_form_source" value="<?php echo esc_attr( $key ); ?>" <?php checked( $source, $key ); ?> <?php disabled( $missing && $source !== $key ); ?>>
+                            <strong><?php echo esc_html( $info[0] ); ?></strong>
+                            <?php if ( $missing ) : ?>
+                                <span class="authyo-badge"><?php esc_html_e( 'Not active on this site', 'authyo-chatlead' ); ?></span>
+                            <?php endif; ?>
+                        </label>
+                        <span class="description"><?php echo esc_html( $info[1] ); ?></span>
                     </p>
-                </div>
+                <?php endforeach; ?>
+            </fieldset>
 
-                <?php submit_button(); ?>
-            </form>
-        </div>
+            <div id="authyo-form-choice">
+                <h2><label for="authyo-form-id"><?php esc_html_e( 'Form', 'authyo-chatlead' ); ?></label></h2>
+                <select name="authyo_ai_form_id" id="authyo-form-id">
+                    <option value="0"><?php esc_html_e( 'Choose a form', 'authyo-chatlead' ); ?></option>
+                    <?php foreach ( array_filter( $forms ) as $key => $list ) : ?>
+                        <optgroup label="<?php echo esc_attr( $sources[ $key ][0] ); ?>" data-source="<?php echo esc_attr( $key ); ?>">
+                            <?php foreach ( $list as $form ) : ?>
+                                <option value="<?php echo esc_attr( $form['id'] ); ?>" <?php selected( $source === $key && $form_id === (int) $form['id'] ); ?>><?php echo esc_html( $form['title'] ); ?></option>
+                            <?php endforeach; ?>
+                        </optgroup>
+                    <?php endforeach; ?>
+                    <?php if ( 'builtin' !== $source && $form_id && null === $forms[ $source ] ) : ?>
+                        <optgroup label="<?php echo esc_attr( $sources[ $source ][0] ); ?>" data-source="<?php echo esc_attr( $source ); ?>">
+                            <?php /* translators: %d: number of the form */ ?>
+                            <option value="<?php echo esc_attr( $form_id ); ?>" selected><?php echo esc_html( sprintf( __( 'Form %d, used again when the plugin is active', 'authyo-chatlead' ), $form_id ) ); ?></option>
+                        </optgroup>
+                    <?php endif; ?>
+                </select>
+                <?php if ( 'builtin' !== $source && $form_id ) : ?>
+                    <div data-chosen="<?php echo esc_attr( $source . ':' . $form_id ); ?>"><?php $this->render_fields( $source, $form_id ); ?></div>
+                <?php endif; ?>
+                <p class="description" id="authyo-save-first"><?php esc_html_e( 'Save to see the questions of this form.', 'authyo-chatlead' ); ?></p>
+            </div>
 
-        <script>
-        (function() {
-            var radios = document.querySelectorAll('input[name="authyo_ai_form_source"]');
-            var section = document.getElementById('authyo-form-select-section');
-            if (!radios.length || !section) return;
-
-            var cf7Active  = <?php echo $cf7_active ? 'true' : 'false'; ?>;
-            var wpfActive  = <?php echo $wpf_active ? 'true' : 'false'; ?>;
-
-            function toggleFormSection() {
-                var selected = document.querySelector('input[name="authyo_ai_form_source"]:checked');
-                if (!selected) return;
-                var val = selected.value;
-                if ((val === 'cf7' && cf7Active) || (val === 'wpforms' && wpfActive)) {
-                    section.style.display = '';
-                } else {
-                    section.style.display = 'none';
-                }
-            }
-
-            radios.forEach(function(r) {
-                r.addEventListener('change', toggleFormSection);
-            });
-        })();
-        </script>
+            <div class="authyo-save-bar">
+                <?php submit_button( __( 'Save Changes', 'authyo-chatlead' ), 'primary', 'submit', false ); ?>
+                <span class="authyo-unsaved" hidden><?php esc_html_e( 'You have unsaved changes.', 'authyo-chatlead' ); ?></span>
+            </div>
+        </form>
         <?php
+    }
+
+    /**
+     * List the questions the chat takes from a form.
+     *
+     * @param string $source  'cf7' or 'wpforms'.
+     * @param int    $form_id Form ID.
+     */
+    private function render_fields( $source, $form_id ) {
+        $adapter = $this->get_adapter( $source );
+        $fields  = Authyo_ChatLead_Form_Manager::with_roles( $adapter ? $adapter->parse_fields( $form_id ) : array() );
+        $skipped = $adapter ? $adapter->get_skipped_fields( $form_id ) : array();
+        // Without Authyo keys no code can be sent, so OTP cannot be switched on
+        $otp_ready = Authyo_AI_Utils::has_otp_keys();
+        $otp_names = $this->get_otp_field_names();
+
+        if ( $fields ) :
+            ?>
+            <h2><?php esc_html_e( 'Questions', 'authyo-chatlead' ); ?></h2>
+            <?php if ( $otp_ready ) : ?>
+                <input type="hidden" name="authyo_ai_form_otp_for" value="<?php echo esc_attr( $source . ':' . $form_id ); ?>">
+            <?php else : ?>
+                <p class="description"><?php esc_html_e( 'To verify the email or phone with a code (OTP), first save your Authyo keys in Settings.', 'authyo-chatlead' ); ?></p>
+            <?php endif; ?>
+            <table class="widefat striped">
+                <thead>
+                    <tr>
+                        <th scope="col"><?php esc_html_e( 'Field', 'authyo-chatlead' ); ?></th>
+                        <th scope="col"><?php esc_html_e( 'What the chat asks', 'authyo-chatlead' ); ?></th>
+                        <th scope="col"><?php esc_html_e( 'Verify with a code (OTP)', 'authyo-chatlead' ); ?></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ( $fields as $field ) : ?>
+                        <tr>
+                            <td>
+                                <?php echo esc_html( $field['label'] ); ?>
+                                <?php if ( $field['required'] ) : ?>
+                                    <span class="authyo-badge"><?php esc_html_e( 'Required', 'authyo-chatlead' ); ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <?php echo esc_html( $field['bot_message'] ); ?>
+                                <?php if ( $field['options'] ) : ?>
+                                    <br><span class="description"><?php echo esc_html( implode( ', ', $field['options'] ) ); ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <?php if ( in_array( $field['role'], array( 'email', 'phone' ), true ) ) : ?>
+                                    <label>
+                                        <input type="checkbox" name="authyo_ai_form_otp[]" value="<?php echo esc_attr( $field['name'] ); ?>"
+                                            <?php checked( in_array( (string) $field['name'], $otp_names, true ) ); ?> <?php disabled( ! $otp_ready ); ?>>
+                                        <?php esc_html_e( 'Verify', 'authyo-chatlead' ); ?>
+                                    </label>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+            <?php
+        endif;
+        if ( $skipped ) :
+            ?>
+            <p class="description">
+                <?php
+                /* translators: %s: list of form fields */
+                echo esc_html( sprintf( __( 'Not asked, because these cannot be answered in a chat or are not safe there: %s.', 'authyo-chatlead' ), implode( ', ', $skipped ) ) );
+                ?>
+            </p>
+            <?php
+        endif;
     }
 }
